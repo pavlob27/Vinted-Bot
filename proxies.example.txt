@@ -1,0 +1,7 @@
+# Приклад. Справжній файл proxies.txt у GitHub не потрапляє.
+# Формати (по одному проксі на рядок):
+#   host:port:login:password
+#   login:password@host:port
+#   http://login:password@host:port
+#   host:port            (якщо проксі авторизує за IP сервера)
+203.0.113.10:8080:login:password

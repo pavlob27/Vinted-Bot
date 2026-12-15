@@ -1,0 +1,23 @@
+services:
+  bot:
+    build: .
+    container_name: vinted-bot
+    restart: unless-stopped        # сам стартує після збою і після перезавантаження сервера
+    env_file: .env                 # токен та налаштування
+    dns:                           # власні DNS: захист від збоїв DNS сервера
+      - 1.1.1.1
+      - 8.8.8.8
+    environment:
+      DB_PATH: /data/vinted.db     # база лежить у томі і не губиться при оновленні
+      PROXIES_FILE: /proxies.txt   # список проксі (файл лежить поруч, у образ не потрапляє)
+    volumes:
+      - vinted_data:/data
+      - ./proxies.txt:/proxies.txt:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"            # логи не роздуються
+        max-file: "3"
+
+volumes:
+  vinted_data:

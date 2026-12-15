@@ -1,0 +1,18 @@
+# Секрети і приватні дані — НІКОЛИ не в GitHub
+.env
+proxies.txt
+proxies.*.txt
+!proxies.example.txt
+*.db
+*.sqlite*
+backups/
+
+# Службове
+__pycache__/
+*.pyc
+venv/
+.venv/
+.idea/
+.vscode/
+debug_catalog.html
+probe_result.json
