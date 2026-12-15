@@ -1,0 +1,17 @@
+# Секрети і дані: у образ не потрапляють
+.env
+proxies.txt
+proxies.*.txt
+*.db
+
+# Службове
+.git
+.gitignore
+venv/
+.venv/
+__pycache__/
+*.pyc
+debug_catalog.html
+probe_result.json
+docs/
+README.md

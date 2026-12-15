@@ -14,7 +14,16 @@ docker compose up -d --build
 docker compose logs --tail 30
 ```
 
-Докладніше про налаштування і розгортання — у `DEPLOY.md`.
+Докладніше про налаштування і розгортання на сервері — у [`docs/DEPLOY.md`](docs/DEPLOY.md).
+
+## Структура
+
+```
+app/    код бота (bot.py, client.py, monitor.py, db.py, …)
+tools/  допоміжні скрипти: probe_proxy.py (перевірка проксі), probe_403.py (діагностика 403)
+docs/   інструкції (DEPLOY.md)
+Dockerfile, docker-compose.yml, .env.example, proxies.example.txt, requirements.txt
+```
 
 ## Що не зберігається в репозиторії
 

@@ -11,7 +11,11 @@ RUN useradd --create-home --uid 1000 app \
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY *.py ./
+
+# Код лежить у папках app/ і tools/, але в образі всі .py-файли зводяться в одну папку /app
+# (бот імпортує модулі напряму: from client import ...). Секрети й база сюди не потрапляють: див. .dockerignore.
+COPY . /src
+RUN find /src -name '*.py' -not -path '*/venv/*' -exec cp {} /app/ \; && rm -rf /src
 
 USER app
 # Робоча папка = /data: база, debug-файли та результати probe потрапляють у том

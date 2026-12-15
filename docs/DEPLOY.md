@@ -65,22 +65,23 @@ exit
 Тепер **на своєму комп'ютері** (PowerShell), у папці з ботом:
 
 ```
-cd C:\Users\119531\Desktop\VintedBot
-scp bot.py db.py client.py monitor.py vinted.py probe.py requirements.txt Dockerfile docker-compose.yml .dockerignore .env root@123.45.67.89:/opt/vinted-bot/
+cd C:\шлях\до\VintedBot
+scp -r app tools requirements.txt Dockerfile docker-compose.yml .dockerignore .env root@123.45.67.89:/opt/vinted-bot/
 ```
 
 (IP заміни на свій.) Потім знову підключись (`ssh root@IP`) і виконай:
 
 ```
 cd /opt/vinted-bot
+touch proxies.txt
 docker compose build
-docker compose run --rm bot python /app/probe.py
+docker compose run --rm --no-deps bot python /app/probe_403.py none
 ```
 
 Дивись на вивід:
 
-- `1) Головна сторінка: 200` і `2) svc-catalogue: 200`: **усе гаразд, переходь до пункту 6.**
-- `403` або `429`: цей IP заблокований. Варіанти: пересоздати сервер в іншому дата-центрі або в іншого провайдера і повторити перевірку, або підключити проксі (напиши мені, допишу підтримку проксі в код).
+- Рядок «Прямий запит із сервера для порівняння» закінчується `HTTP 200`: **усе гаразд, переходь до пункту 6.**
+- `HTTP 403` або `429`: цей IP заблокований. Варіанти: пересоздати сервер в іншому дата-центрі або в іншого провайдера і повторити перевірку, або підключити проксі (напиши мені, допишу підтримку проксі в код).
 
 ## 6. Запусти бота
 
@@ -118,7 +119,7 @@ docker compose logs -f --tail 50     # логи в реальному часі (
 На своєму комп'ютері завантаж змінені файли (приклад для двох файлів):
 
 ```
-scp client.py monitor.py root@123.45.67.89:/opt/vinted-bot/
+scp app\client.py app\monitor.py root@123.45.67.89:/opt/vinted-bot/app/
 ```
 
 Потім на сервері:
@@ -162,3 +163,11 @@ docker compose run --rm -v /opt/vinted-bot/vinted.db:/restore.db bot sh -c "cp /
 docker compose up -d
 ```
 Після цього всі користувачі, пошуки й тарифи повертаються до стану на момент копії.
+
+## Проксі (для швидких перевірок)
+
+1. Файл `proxies.txt` лежить у `/opt/vinted-bot` поряд із `docker-compose.yml`. Один проксі на рядок: `http://логін:пароль@хост:порт` або `хост:порт:логін:пароль`.
+2. `docker-compose.yml` підключає його в контейнер. У образ файл не потрапляє, а паролі не друкуються в логи.
+3. Якщо файл є, **усі** запити до Vinted йдуть тільки через проксі (по черзі). IP, що отримав 429/403, тимчасово відключається, решта працюють далі.
+4. Стан пулу: `/status` від адміна (рядок «Проксі: N активних з M»).
+5. Швидкість: `CHECK_INTERVAL=0.1` у `.env` і інтервал тарифу від 0.1 с в адмін-панелі.
