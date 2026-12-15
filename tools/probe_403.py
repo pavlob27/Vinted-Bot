@@ -1,11 +1,11 @@
-"""Чому Vinted відповідає 403 через проксі?
+"""Why does Vinted answer 403 through a proxy?
 
-Для перших проксі показує: яка це IP-адреса (країна, провайдер), що відповідає Vinted (код, заголовки,
-початок сторінки) і чи залежить блокування від способу запиту (HTTP/2 чи HTTP/1.1, інший браузер).
-Логіни й паролі не друкуються.
+For the first proxies it shows: which IP address it is (country, provider), what Vinted answers (code, headers,
+beginning of the page) and whether the block depends on the way of requesting (HTTP/2 or HTTP/1.1, another browser).
+Logins and passwords are not printed.
 
-Запуск (у Docker, див. інструкцію):
-    python probe_403.py proxies.txt [скільки проксі = 4] [домен = vinted.pl]"""
+Run (inside Docker, see docs/DEPLOY.md):
+    python probe_403.py proxies.txt [how many proxies = 4] [domain = vinted.pl]"""
 import asyncio
 import re
 import sys
@@ -36,10 +36,10 @@ async def one(proxy: str, domain: str) -> None:
         async with httpx.AsyncClient(proxy=proxy, timeout=15, headers={"User-Agent": UA_CHROME}) as c:
             r = await c.get("https://ipinfo.io/json")
             j = r.json() if r.status_code == 200 else {}
-            print(f"  IP-адреса: {j.get('ip')} · країна {j.get('country')} · місто {j.get('city')} · "
-                  f"провайдер {j.get('org')}" if j else f"  ipinfo: HTTP {r.status_code}")
+            print(f"  IP address: {j.get('ip')} · country {j.get('country')} · city {j.get('city')} · "
+                  f"provider {j.get('org')}" if j else f"  ipinfo: HTTP {r.status_code}")
     except Exception as e:  # noqa: BLE001
-        print("  ipinfo: помилка", type(e).__name__)
+        print("  ipinfo: error", type(e).__name__)
 
     variants = [
         ("HTTP/2, Chrome", True, UA_CHROME),
@@ -53,12 +53,12 @@ async def one(proxy: str, domain: str) -> None:
                                                   "Accept": "text/html,application/xhtml+xml,*/*;q=0.8"}) as c:
                 r = await c.get(f"https://www.{domain}/")
             hdr = {k: v for k, v in r.headers.items() if k.lower() in KEEP}
-            print(f"  {name}: HTTP {r.status_code}, {len(r.content)} байт")
+            print(f"  {name}: HTTP {r.status_code}, {len(r.content)} bytes")
             if r.status_code != 200:
-                print("     заголовки:", hdr)
-                print("     початок відповіді:", snippet(r.text))
+                print("     headers:", hdr)
+                print("     beginning of the response:", snippet(r.text))
         except Exception as e:  # noqa: BLE001
-            print(f"  {name}: помилка {type(e).__name__}")
+            print(f"  {name}: error {type(e).__name__}")
 
 
 async def main() -> None:
@@ -70,15 +70,15 @@ async def main() -> None:
     domain = sys.argv[3] if len(sys.argv) > 3 else "vinted.pl"
     for p in proxies[:n]:
         await one(p, domain)
-    print("\nПрямий запит із сервера для порівняння (без проксі):")
+    print("\nDirect request from the server for comparison (no proxy):")
     try:
         async with httpx.AsyncClient(http2=True, timeout=15, follow_redirects=True,
                                      headers={"User-Agent": UA_CHROME, "Accept-Language": "pl-PL,pl;q=0.9"}) as c:
             r = await c.get(f"https://www.{domain}/")
         print(f"  HTTP {r.status_code}")
     except Exception as e:  # noqa: BLE001
-        print("  помилка", type(e).__name__)
-    print("\nСкопіюй весь вивід вище.")
+        print("  error", type(e).__name__)
+    print("\nCopy the whole output above.")
 
 
 asyncio.run(main())

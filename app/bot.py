@@ -22,7 +22,7 @@ load_dotenv()
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 DB_PATH = os.getenv("DB_PATH", "vinted.db")
-CHECK_INTERVAL = float(os.getenv("CHECK_INTERVAL", "1"))  # крок планувальника (мінімальний інтервал)
+CHECK_INTERVAL = float(os.getenv("CHECK_INTERVAL", "1"))  # scheduler step (the minimum interval)
 ADMIN_IDS = {int(x) for x in os.getenv("ADMIN_ID", "").replace(";", ",").split(",") if x.strip().isdigit()}
 TZ = ZoneInfo(os.getenv("TZ", "Europe/Warsaw"))
 
@@ -31,12 +31,12 @@ HARMLESS = ("query is too old", "query id is invalid", "message is not modified"
 
 
 async def on_error(event: ErrorEvent) -> bool:
-    """Застарілі натискання кнопок (після збою мережі) нешкідливі: не засмічуємо логи."""
+    """Stale button presses (after a network failure) are harmless: do not clutter the log."""
     exc = event.exception
     if isinstance(exc, TelegramBadRequest) and any(s in str(exc).lower() for s in HARMLESS):
-        logging.info("Пропущено застаріле оновлення: %s", exc)
+        logging.info("Skipped a stale update: %s", exc)
         return True
-    logging.error("Помилка обробки оновлення", exc_info=exc)
+    logging.error("Error while handling an update", exc_info=exc)
     return True
 
 
@@ -46,19 +46,20 @@ async def main() -> None:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     if not ADMIN_IDS:
-        logging.warning("ADMIN_ID не задано: адмін-панель буде недоступна!")
+        logging.warning("ADMIN_ID is not set: the admin panel will be unavailable!")
 
     db = Database(DB_PATH)
     await db.connect()
     for admin_id in ADMIN_IDS:
         await db.ensure_admin(admin_id)
+    ctx.langs = await db.load_langs()
 
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     proxies = load_proxies(os.getenv("PROXIES_FILE", "proxies.txt"))
     if proxies:
-        logging.info("Пул проксі: %s шт. (запити йдуть лише через них)", len(proxies))
+        logging.info("Proxy pool: %s (requests go only through them)", len(proxies))
     else:
-        logging.info("Проксі не задано: запити йдуть напряму з IP сервера")
+        logging.info("No proxies configured: requests go directly from the server IP")
     client = VintedClient(proxies)
     monitor = Monitor(bot, db, client, CHECK_INTERVAL, ADMIN_IDS, TZ)
 
@@ -68,8 +69,8 @@ async def main() -> None:
     dp.errors.register(on_error)
     dp.message.outer_middleware(AccessMiddleware())
     dp.callback_query.outer_middleware(AccessMiddleware())
-    dp.include_router(admin_handlers.router)   # спершу адмін (фільтр IsAdmin)
-    dp.include_router(user_handlers.router)    # останнім: містить загальний fallback
+    dp.include_router(admin_handlers.router)   # admin first (IsAdmin filter)
+    dp.include_router(user_handlers.router)    # last: it contains the catch-all fallback
 
     monitor_task = asyncio.create_task(monitor.run())
     try:

@@ -19,31 +19,33 @@ from aiogram.types import FSInputFile
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from client import RateLimited, VintedClient, VintedError, normalize, per_page_for, to_api_params
+from ctx import ctx
 from db import Database
 from filters import parse_words, passes
+from i18n import t
 
 log = logging.getLogger(__name__)
 
-HTML_MIN_INTERVAL = float(os.getenv("HTML_MIN_INTERVAL", "15"))  # пошуки «через сторінку» (3,7 МБ) не частіше, ніж раз на стільки с
-DEEP_MIN_INTERVAL = float(os.getenv("DEEP_MIN_INTERVAL", "2"))  # не частіше раз на стільки с на один пошук (глибоке читання 96 оголошень)
-BUDGET_SHARE = float(os.getenv("BUDGET_SHARE", "0.75"))        # яку частку місячного трафіку віддаємо на глибокі перевірки
-MAX_NEW_PER_CYCLE = 60        # скільки сповіщень максимум за цикл на пошук
-RATE_LIMIT_PAUSE = 60         # пауза після 429
-USER_SEND_DELAY = float(os.getenv("USER_SEND_DELAY", "0.5"))  # пауза між сповіщеннями одному юзеру (Telegram терпить короткі пачки)
-MAX_BACKLOG_PER_USER = 60     # скільки сповіщень максимум чекає в черзі на одного юзера
-WORKER_IDLE = 300             # через скільки секунд бездіяльності воркер юзера завершується
+HTML_MIN_INTERVAL = float(os.getenv("HTML_MIN_INTERVAL", "15"))  # "via page" searches (3.7 MB each) at most once per this many seconds
+DEEP_MIN_INTERVAL = float(os.getenv("DEEP_MIN_INTERVAL", "2"))  # at most once per this many seconds per search (deep read of 96 listings)
+BUDGET_SHARE = float(os.getenv("BUDGET_SHARE", "0.75"))        # share of the monthly traffic given to deep checks
+MAX_NEW_PER_CYCLE = 60        # max notifications per search per cycle
+RATE_LIMIT_PAUSE = 60         # pause after a 429
+USER_SEND_DELAY = float(os.getenv("USER_SEND_DELAY", "0.5"))  # pause between notifications to one user (Telegram tolerates short bursts)
+MAX_BACKLOG_PER_USER = 60     # max notifications waiting in one user's queue
+WORKER_IDLE = 300             # a user's worker stops after this many idle seconds
 MAX_SEND_RETRIES = 3
-TOUCH_EVERY = 3600            # як часто оновлювати seen_at для оголошень, що ще на сторінці
-CLEANUP_EVERY = 6 * 3600      # як часто чистити базу
-SEEN_MAX_AGE_DAYS = 30        # скільки днів тримати «бачені» оголошення
-MAINT_TICK = 600              # як часто перевіряти терміни тарифів
-EXPIRY_REMIND = 3 * 86400     # нагадування за 3 дні до кінця тарифу
-ALERT_AFTER = 120             # скільки секунд безперервних помилок до сповіщення адміну
-DEDUPE_TTL = 600              # одне оголошення одному юзеру не частіше, ніж раз на 10 хв
+TOUCH_EVERY = 3600            # how often to refresh seen_at for listings that are still on the page
+CLEANUP_EVERY = 6 * 3600      # how often to clean the database
+SEEN_MAX_AGE_DAYS = 30        # how many days to keep "seen" listings
+MAINT_TICK = 600              # how often to check plan expiry
+EXPIRY_REMIND = 3 * 86400     # remind 3 days before the plan ends
+ALERT_AFTER = 120             # seconds of continuous errors before alerting the admin
+DEDUPE_TTL = 600              # the same listing to the same user at most once per 10 minutes
 DEDUPE_MAX = 5000
-BACKUP_EVERY = 24 * 3600      # як часто робити резервну копію бази
-BACKUP_KEEP = 7               # скільки копій тримати на сервері
-BACKUP_SEND_LIMIT = 45 * 1024 * 1024  # ліміт Telegram для ботів ~50 МБ
+BACKUP_EVERY = 24 * 3600      # how often to back up the database
+BACKUP_KEEP = 7               # how many backups to keep on the server
+BACKUP_SEND_LIMIT = 45 * 1024 * 1024  # Telegram limit for bots is ~50 MB
 
 
 @dataclass
@@ -53,16 +55,16 @@ class SearchStat:
     fail_since: float | None = None
     alerted: bool = False
     last_touch: float = 0.0
-    # реальна швидкість: ковзне середнє (EWMA)
-    latency: float | None = None      # скільки триває одна перевірка, с
-    period: float | None = None       # реальний інтервал між початками перевірок, с
+    # real speed: moving average (EWMA)
+    latency: float | None = None      # duration of one check, s
+    period: float | None = None       # real interval between check starts, s
     last_start: float | None = None
     checks: int = 0
 
     def record(self, started: float, took: float) -> None:
         if self.last_start is not None:
             gap = started - self.last_start
-            if gap < 120:  # довгі прогалини (пауза після 429 тощо) не псують середнє
+            if gap < 120:  # long gaps (a pause after a 429 etc.) do not spoil the average
                 self.period = gap if self.period is None else 0.8 * self.period + 0.2 * gap
         self.latency = took if self.latency is None else 0.8 * self.latency + 0.2 * took
         self.last_start = started
@@ -82,7 +84,7 @@ class Monitor:
         self.bot = bot
         self.db = db
         self.client = client
-        self.interval = interval                  # мінімальний інтервал (крок планувальника)
+        self.interval = interval                  # minimum interval (scheduler step)
         self.admin_ids = admin_ids or set()
         self.tz = tz or ZoneInfo("UTC")
 
@@ -102,16 +104,16 @@ class Monitor:
         self.rate_limit_hits = 0
         self._backup_alerted = False
         self.key_interval: dict[tuple[str, str], float] = {}
-        self._deep_seeded: set[tuple[str, str]] = set()           # першу глибоку перевірку після запуску лише запам'ятовуємо
-        # вимір затримок: (скільки оголошенню було на Vinted при знаходженні, скільки пролежало в боті)
+        self._deep_seeded: set[tuple[str, str]] = set()           # the first deep check after start only memorizes
+        # delay measurement: (how old the listing already was on Vinted when found, how long it waited in the bot)
         self.delays: deque[tuple[float | None, float]] = deque(maxlen=200)
         self._inflight: dict[tuple[str, str], asyncio.Task] = {}
         self._sem = asyncio.Semaphore(max(3, client.pool_size))
-        self._check_times: deque[float] = deque(maxlen=20000)  # початки успішних перевірок
+        self._check_times: deque[float] = deque(maxlen=20000)  # starts of successful checks
 
-    # ---------- публічне ----------
+    # ---------- public ----------
     async def seed(self, domain: str, params: str) -> None:
-        """Позначає наявні оголошення як «бачені» (щоб не спамити старими)."""
+        """Marks the current listings as "seen" (so old ones are not sent)."""
         items = await self.client.fetch_items(domain, params, per_page=per_page_for(None))
         await self.db.mark_seen(domain, params, [i["id"] for i in items])
         self.baselined.add((domain, params))
@@ -131,8 +133,8 @@ class Monitor:
         }
 
     def deep_interval(self, n_searches: int | None = None) -> float:
-        """Як часто (с) глибоко перевіряти кожен пошук. За замовчуванням: так швидко, як дозволяє
-        DEEP_MIN_INTERVAL, без оглядки на ліміт трафіку. LIMIT_BY_TRAFFIC=1 вмикає підлаштування під ліміт."""
+        """How often (s) to deep-check each search. By default: as fast as DEEP_MIN_INTERVAL allows,
+        ignoring the traffic limit. LIMIT_BY_TRAFFIC=1 adapts the interval to the traffic limit."""
         floor = DEEP_MIN_INTERVAL
         if os.getenv("LIMIT_BY_TRAFFIC", "0") != "1":
             return floor
@@ -147,7 +149,7 @@ class Monitor:
         return max(floor, n * self.client.avg_deep_bytes / bytes_per_s)
 
     def speed_stats(self, window: float = 30.0) -> dict:
-        """Реальна швидкість за останні `window` секунд."""
+        """Real speed over the last `window` seconds."""
         now = time.monotonic()
         while self._check_times and now - self._check_times[0] > 120:
             self._check_times.popleft()
@@ -173,10 +175,10 @@ class Monitor:
                 t0 = time.monotonic()
                 await self._check_due()
                 if self.rate_limited:
-                    log.warning("429 від Vinted (усі проксі/IP), пауза %s сек", RATE_LIMIT_PAUSE)
+                    log.warning("429 from Vinted (all proxies/IPs), pausing for %s s", RATE_LIMIT_PAUSE)
                     self.rate_limited = False
                     await asyncio.sleep(RATE_LIMIT_PAUSE)
-                # віднімаємо час самих запитів, щоб реальна частота була ближчою до інтервалу
+                # subtract the time of the requests themselves so the real rate is closer to the interval
                 gap = self.interval + random.uniform(0, self.interval * 0.3)
                 await asyncio.sleep(max(0.02, gap - (time.monotonic() - t0)))
         finally:
@@ -184,7 +186,7 @@ class Monitor:
             for task in list(self.user_tasks.values()) + list(self._inflight.values()):
                 task.cancel()
 
-    # ---------- обслуговування ----------
+    # ---------- maintenance ----------
     def _fmt_date(self, ts: int) -> str:
         return datetime.fromtimestamp(ts, self.tz).strftime("%d.%m.%Y")
 
@@ -194,32 +196,29 @@ class Monitor:
         except TelegramForbiddenError:
             await self.db.pause_user_searches(user_id)
         except Exception:
-            log.exception("Не вдалося написати користувачу %s", user_id)
+            log.exception("Could not write to user %s", user_id)
 
     @property
     def backup_dir(self) -> str:
         return os.path.join(os.path.dirname(os.path.abspath(self.db.path)), "backups")
 
     async def backup_now(self, send_to: list[int] | None = None) -> str:
-        """Створює копію бази й надсилає файл адмінам (або лише вказаним)."""
+        """Creates a backup and sends the file to the admins (or only to the given ones)."""
         path = await self.db.backup(self.backup_dir, BACKUP_KEEP)
         await self.db.set_setting("last_backup", str(int(time.time())))
         size = os.path.getsize(path)
-        caption = (
-            f"💾 Резервна копія бази · {datetime.now(self.tz).strftime('%d.%m.%Y %H:%M')} · "
-            f"{size / 1024:.0f} КБ"
-        )
+        when = datetime.now(self.tz).strftime("%d.%m.%Y %H:%M")
         for admin_id in (send_to if send_to is not None else sorted(self.admin_ids)):
+            lang = ctx.lang(admin_id)
             try:
                 if size <= BACKUP_SEND_LIMIT:
+                    caption = t(lang, "backup_caption", when=when, kb=size / 1024)
                     await self.bot.send_document(admin_id, FSInputFile(path), caption=caption)
                 else:
-                    await self.bot.send_message(
-                        admin_id, f"💾 Копію створено на сервері, але файл завеликий для Telegram: {path}"
-                    )
+                    await self.bot.send_message(admin_id, t(lang, "backup_too_big", path=path))
             except Exception:
-                log.exception("Не вдалося надіслати копію адміну %s", admin_id)
-        log.info("Резервну копію створено: %s (%s байт)", path, size)
+                log.exception("Could not send the backup to admin %s", admin_id)
+        log.info("Backup created: %s (%s bytes)", path, size)
         return path
 
     async def _maybe_backup(self) -> None:
@@ -230,10 +229,10 @@ class Monitor:
             await self.backup_now()
             self._backup_alerted = False
         except Exception as e:
-            log.exception("Не вдалося створити резервну копію")
+            log.exception("Could not create a backup")
             if not self._backup_alerted:
                 self._backup_alerted = True
-                await self._alert(f"⚠️ Не вдалося створити резервну копію бази: {type(e).__name__}: {e}")
+                await self._alert("alert_backup_failed", err=f"{type(e).__name__}: {e}")
 
     async def _maintenance(self) -> None:
         last_cleanup = 0.0
@@ -244,9 +243,9 @@ class Monitor:
                 if time.time() - last_cleanup >= CLEANUP_EVERY:
                     deleted = await self.db.cleanup_seen(SEEN_MAX_AGE_DAYS)
                     last_cleanup = time.time()
-                    log.info("Очищення бази: видалено %s записів", deleted)
+                    log.info("Database cleanup: %s records deleted", deleted)
             except Exception:
-                log.exception("Помилка обслуговування")
+                log.exception("Maintenance error")
             await asyncio.sleep(MAINT_TICK)
 
     async def _tariff_maintenance(self) -> None:
@@ -256,35 +255,39 @@ class Monitor:
             uid = acc["user_id"]
             await self.db.set_tariff(uid, "free", None)
             paused = await self.db.enforce_limit(uid)
-            text = "⌛ Тариф закінчився, тебе переведено на Безкоштовний."
+            free = await self.db.get_tariff("free")
+            lang = ctx.lang(uid)
+            text = t(lang, "tariff_expired", free=html.escape(free["title"]))
             if paused:
-                text += f"\nПризупинено пошуків: {paused} (ліміт безкоштовного тарифу)."
-            text += "\nЩоб продовжити, відкрий «💳 Тариф» і надішли запит."
+                text += "\n" + t(lang, "tariff_expired_paused", n=paused)
+            text += "\n" + t(lang, "tariff_expired_renew", btn=t(lang, "btn_tariff"))
             await self._tell(uid, text)
             for admin_id in self.admin_ids:
-                await self._tell(admin_id, f"⌛ У користувача {uid} закінчився тариф «{acc['tariff']}».")
+                await self._tell(admin_id, t(ctx.lang(admin_id), "admin_tariff_expired", uid=uid,
+                                             plan=html.escape(acc["tariff"])))
 
         for acc in await self.db.expiring_accounts(now, EXPIRY_REMIND):
+            lang = ctx.lang(acc["user_id"])
             await self._tell(
                 acc["user_id"],
-                f"⏰ Тариф закінчується {self._fmt_date(acc['tariff_until'])}. "
-                "Щоб не втратити швидкість і пошуки, відкрий «💳 Тариф» і надішли запит на продовження.",
+                t(lang, "tariff_reminder", date=self._fmt_date(acc["tariff_until"]), btn=t(lang, "btn_tariff")),
             )
             await self.db.mark_reminded(acc["user_id"])
 
-    async def _alert(self, text: str) -> None:
-        log.warning("ALERT: %s", text)
+    async def _alert(self, key: str, **kw) -> None:
+        """Alert to every admin, in the admin's own language (`key` is an i18n key)."""
+        log.warning("ALERT: %s %s", key, kw)
         for admin_id in self.admin_ids:
             try:
-                await self.bot.send_message(admin_id, text)
+                await self.bot.send_message(admin_id, t(ctx.lang(admin_id), key, **kw))
             except Exception:
-                log.exception("Не вдалося надіслати сповіщення адміну")
+                log.exception("Could not send an alert to the admin")
 
     async def _ok(self, key: tuple[str, str]) -> None:
         st = self.stats.setdefault(key, SearchStat())
         if st.alerted:
             down = int(time.time() - (st.fail_since or time.time()))
-            await self._alert(f"✅ Відновилось: {key[0]} (не працювало ~{down} с)")
+            await self._alert("alert_recovered", name=key[0], down=down)
         st.last_ok = time.time()
         st.fail_since = None
         st.alerted = False
@@ -299,15 +302,11 @@ class Monitor:
             st.fail_since = now
         if not st.alerted and now - st.fail_since >= ALERT_AFTER:
             st.alerted = True
-            await self._alert(
-                f"⚠️ Пошук не працює вже {int(now - st.fail_since)} с\n"
-                f"{key[0]}\nПомилка: {error}\n\n"
-                "Якщо так у всіх пошуків, Vinted міг змінити API."
-            )
+            await self._alert("alert_failing", sec=int(now - st.fail_since), name=key[0], error=error)
 
-    # ---------- перевірка ----------
+    # ---------- checking ----------
     async def _check_due(self) -> None:
-        """Перевіряє лише ті пошуки, яким настав час (інтервал залежить від тарифів підписників)."""
+        """Checks only the searches that are due (the interval depends on the plans of the subscribers)."""
         rows = await self.db.search_intervals()
         now = time.monotonic()
         deep = self.deep_interval(len(rows))
@@ -316,12 +315,12 @@ class Monitor:
             key = (r["domain"], r["params"])
             keys.add(key)
             if key in self._inflight:
-                continue  # попередня перевірка цього пошуку ще йде: не накладаємо нову
+                continue  # the previous check of this search is still running: do not start another
             wait = max(float(r["interval"]), self.interval)
             if to_api_params(key[1]) is None:
-                wait = max(wait, HTML_MIN_INTERVAL)  # важка сторінка: часто не качаємо, інакше з'їсть увесь трафік
+                wait = max(wait, HTML_MIN_INTERVAL)  # heavy page: do not download it often, it would eat all the traffic
             else:
-                wait = max(wait, deep)               # глибока перевірка: частота під ліміт трафіку
+                wait = max(wait, deep)               # deep check: the rate follows the traffic limit
             self.key_interval[key] = wait
             if now - self.last_run.get(key, float("-inf")) >= wait:
                 self.last_run[key] = now
@@ -333,7 +332,7 @@ class Monitor:
                 del self.last_run[key]
 
     async def _run_one(self, key: tuple[str, str]) -> None:
-        """Одна перевірка пошуку. Кожен пошук працює незалежно: повільний не гальмує швидкі."""
+        """One check of a search. Searches run independently: a slow one does not hold back the fast ones."""
         async with self._sem:
             t0 = time.monotonic()
             try:
@@ -344,12 +343,12 @@ class Monitor:
             except RateLimited:
                 self.rate_limited = True
                 self.rate_limit_hits += 1
-                await self._fail(key, "429 (забагато запитів)")
+                await self._fail(key, "429 (too many requests)")
             except VintedError as e:
                 log.warning("%s: %s", key[0], e)
                 await self._fail(key, str(e))
             except Exception as e:
-                log.exception("Помилка перевірки %s", key[0])
+                log.exception("Error while checking %s", key[0])
                 await self._fail(key, f"{type(e).__name__}: {e}")
 
     async def _check(self, domain: str, params: str) -> None:
@@ -359,8 +358,8 @@ class Monitor:
         items = await self.client.fetch_items(domain, params, per_page=per_page_for(interval))
         ids = [i["id"] for i in items]
 
-        # Перша глибока перевірка після запуску: лише запам'ятовуємо, щоб старі оголошення
-        # з глибини списку не прийшли як «нові»
+        # The first deep check after start only memorizes, so that old listings
+        # from deep in the list do not arrive as "new"
         if key not in self._deep_seeded:
             self._deep_seeded.add(key)
             self.baselined.add(key)
@@ -368,7 +367,7 @@ class Monitor:
             self.stats.setdefault(key, SearchStat()).last_touch = time.time()
             return
 
-        # Страховка: якщо seed при додаванні не відпрацював
+        # Safety net: in case seed did not work when the search was added
         if key not in self.baselined:
             self.baselined.add(key)
             if not await self.db.has_seen(domain, params):
@@ -380,7 +379,7 @@ class Monitor:
         if new_ids:
             await self.db.mark_seen(domain, params, list(new_ids))
 
-            # шлемо від старих до нових (id зростає з часом)
+            # send from old to new (ids grow with time)
             new_items = sorted(
                 (i for i in items if i["id"] in new_ids), key=lambda i: i["id"]
             )[-MAX_NEW_PER_CYCLE:]
@@ -406,15 +405,15 @@ class Monitor:
                          "t_found": time.time()},
                     )
 
-        # Раз на годину оновлюємо мітку часу для оголошень, що ще на сторінці,
-        # щоб очищення бази не видалило їх і вони не прийшли повторно як «нові».
+        # Once an hour refresh the timestamp of listings that are still on the page,
+        # so the database cleanup does not delete them and they do not come again as "new".
         st = self.stats.setdefault(key, SearchStat())
         if time.time() - st.last_touch > TOUCH_EVERY:
             await self.db.mark_seen(domain, params, ids)
             st.last_touch = time.time()
 
     def _already_sent(self, user_id: int, item_id: int) -> bool:
-        """Те саме оголошення двічі одному юзеру (збіг двох його пошуків) не шлемо."""
+        """The same listing is not sent twice to one user (two of their searches matched it)."""
         now = time.time()
         if len(self.recent) > DEDUPE_MAX:
             self.recent = {k: t for k, t in self.recent.items() if now - t < DEDUPE_TTL}
@@ -431,7 +430,7 @@ class Monitor:
         hour = datetime.now(self.tz).hour
         return start <= hour < end if start < end else (hour >= start or hour < end)
 
-    # ---------- відправка ----------
+    # ---------- sending ----------
     def _enqueue(self, user_id: int, payload: dict) -> None:
         q = self.user_queues.get(user_id)
         task = self.user_tasks.get(user_id)
@@ -440,7 +439,7 @@ class Monitor:
             self.user_queues[user_id] = q
             self.user_tasks[user_id] = asyncio.create_task(self._user_worker(user_id, q))
 
-        # Якщо юзер не встигає читати, викидаємо найстаріше: свіжі важливіші
+        # If the user cannot keep up reading, drop the oldest: fresh ones matter more
         while q.qsize() >= MAX_BACKLOG_PER_USER:
             q.get_nowait()
             self.dropped += 1
@@ -448,7 +447,7 @@ class Monitor:
         q.put_nowait(payload)
 
     async def _user_worker(self, user_id: int, q: asyncio.Queue) -> None:
-        """Одна черга на користувача: не частіше ~1 повідомлення на секунду."""
+        """One queue per user: at most ~1 message per second."""
         try:
             while True:
                 try:
@@ -458,12 +457,12 @@ class Monitor:
                         break
                     continue
 
-                # Пошук могли видалити чи призупинити, поки сповіщення чекало в черзі
+                # The search could have been deleted or paused while the notification waited in the queue
                 if not await self.db.is_active_search(payload["sid"], user_id):
                     continue
 
                 if not await self._send(user_id, payload):
-                    break  # юзер заблокував бота
+                    break  # the user blocked the bot
 
                 await asyncio.sleep(USER_SEND_DELAY)
                 if user_id in self.overflow_users:
@@ -473,7 +472,7 @@ class Monitor:
         except asyncio.CancelledError:
             raise
         except Exception:
-            log.exception("Помилка воркера користувача %s", user_id)
+            log.exception("Worker error for user %s", user_id)
         finally:
             if self.user_queues.get(user_id) is q:
                 self.user_queues.pop(user_id, None)
@@ -481,11 +480,7 @@ class Monitor:
 
     async def _notify_overflow(self, user_id: int) -> None:
         try:
-            await self.bot.send_message(
-                user_id,
-                "⚠️ Нових оголошень забагато, частину я пропустив. "
-                "Звузь фільтри (бренд, розмір, ціна, слова), щоб нічого не губити.",
-            )
+            await self.bot.send_message(user_id, t(ctx.lang(user_id), "overflow"))
         except Exception:
             pass
 
@@ -493,11 +488,11 @@ class Monitor:
         now = time.time()
         found_at = payload.get("t_found") or now
         created = payload["item"].get("created_ts")
-        age = found_at - created if created else None      # скільки вже було на Vinted
-        in_bot = now - found_at                            # черга бота + Telegram
+        age = found_at - created if created else None      # how old it already was on Vinted
+        in_bot = now - found_at                            # bot queue + Telegram
         self.delays.append((age, in_bot))
-        log.info("Затримка «%s»: у боті %.1f с%s", name, in_bot,
-                 f" · на Vinted було {age:.0f} с" if age is not None else "")
+        log.info("Delay \"%s\": in the bot %.1f s%s", name, in_bot,
+                 f" · on Vinted for {age:.0f} s" if age is not None else "")
 
     def delay_stats(self) -> dict:
         ages = [a for a, _ in self.delays if a is not None and -30 < a < 3600]
@@ -511,12 +506,16 @@ class Monitor:
         }
 
     async def _send(self, user_id: int, payload: dict) -> bool:
-        """False, якщо юзер заблокував бота."""
+        """False if the user blocked the bot."""
         item = payload["item"]
+        lang = ctx.lang(user_id)
+        price = html.escape(item["price"])
+        if item.get("total"):
+            price += " " + t(lang, "price_total", total=html.escape(item["total"]))
         lines = [
             f"🔖 <b>{html.escape(payload['name'])}</b>",
-            f"🆕 {html.escape(item['title'])}",
-            f"💰 {html.escape(item['price'])}",
+            f"🆕 {html.escape(item['title'] or t(lang, 'no_title'))}",
+            f"💰 {price}",
         ]
         if item["brand"]:
             lines.append(f"🏷 {html.escape(item['brand'])}")
@@ -525,7 +524,7 @@ class Monitor:
         caption = "\n".join(lines)
 
         kb = InlineKeyboardBuilder()
-        kb.button(text="Відкрити на Vinted", url=item["url"])
+        kb.button(text=t(lang, "open_on_vinted"), url=item["url"])
         markup = kb.as_markup()
         silent = self._is_quiet(payload["quiet"])
 
@@ -541,7 +540,7 @@ class Monitor:
                         self._record_delay(payload, payload["name"])
                         return True
                     except TelegramBadRequest:
-                        pass  # фото не підійшло, шлемо текстом
+                        pass  # the photo was rejected, send as text
                 await self.bot.send_message(
                     user_id, caption, reply_markup=markup, disable_notification=silent
                 )
@@ -551,8 +550,8 @@ class Monitor:
             except TelegramRetryAfter as e:
                 await asyncio.sleep(e.retry_after + 0.5)
             except TelegramForbiddenError:
-                log.info("Юзер %s заблокував бота, ставлю його пошуки на паузу", user_id)
+                log.info("User %s blocked the bot, pausing their searches", user_id)
                 await self.db.pause_user_searches(user_id)
                 return False
-        log.warning("Не вдалося надіслати користувачу %s після %s спроб", user_id, MAX_SEND_RETRIES)
+        log.warning("Could not send to user %s after %s attempts", user_id, MAX_SEND_RETRIES)
         return True

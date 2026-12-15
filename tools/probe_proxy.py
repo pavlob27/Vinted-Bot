@@ -1,14 +1,14 @@
-"""Перевірка проксі з Vinted.
+"""Check proxies against Vinted.
 
-Файл зі списком проксі: по одному на рядок, формат
-    http://логін:пароль@хост:порт
-Порожні рядки та рядки з # ігноруються.
+The proxy file: one proxy per line, in any format the bot accepts, for example
+    http://login:password@host:port   or   host:port:login:password
+Empty lines and lines starting with # are ignored.
 
-Запуск:
-    python probe_proxy.py proxies.txt [домен] [запитів на проксі] [пауза між запитами, с]
-За замовчуванням: vinted.pl, 30 запитів, пауза 1 с.
+Run:
+    python probe_proxy.py proxies.txt [domain] [requests per proxy] [pause between requests, s]
+Defaults: vinted.pl, 30 requests, pause 1 s.
 
-Кожен проксі перевіряється окремо й одночасно з іншими. Паролі не друкуються."""
+Every proxy is checked separately and at the same time as the others. Passwords are not printed. If /out is mounted, working proxies are saved to /out/proxies.ok.txt."""
 import asyncio
 import os
 import sys
@@ -25,13 +25,13 @@ UA = (
 
 
 def mask(proxy: str) -> str:
-    """Лише хост і порт: без логіна та пароля."""
+    """Host and port only: no login and password."""
     u = urlparse(proxy)
     return f"{u.hostname}:{u.port}" if u.hostname else "?"
 
 
 def load_proxies(path: str) -> list[str]:
-    """Читає файл так само, як бот (усі формати). Без бота поруч: лише рядки http://..."""
+    """Reads the file the same way as the bot (all formats). Without the bot next to it: only http://... lines."""
     try:
         sys.path.insert(0, "/app")
         from client import load_proxies as bot_load
@@ -56,7 +56,7 @@ async def test_proxy(proxy: str, domain: str, n: int, pause: float) -> dict:
             r = await c.get(f"https://www.{domain}/")
             res["home"] = r.status_code
             if r.status_code != 200:
-                res["error"] = f"головна сторінка: HTTP {r.status_code}"
+                res["error"] = f"home page: HTTP {r.status_code}"
                 return res
 
             headers = {
@@ -99,11 +99,11 @@ async def main() -> None:
     n = int(sys.argv[3]) if len(sys.argv) > 3 else 30
     pause = float(sys.argv[4]) if len(sys.argv) > 4 else 1.0
     if not proxies:
-        print("У файлі немає проксі.")
+        print("There are no proxies in the file.")
         return
 
-    print(f"Проксі: {len(proxies)} · домен: {domain} · {n} запитів на кожен із паузою {pause} с")
-    print(f"Це займе приблизно {int(n * (pause + 0.3))} с...\n")
+    print(f"Proxies: {len(proxies)} · domain: {domain} · {n} requests each with a pause of {pause} s")
+    print(f"This takes about {int(n * (pause + 0.3))} s...\n")
     results = await asyncio.gather(*(test_proxy(p, domain, n, pause) for p in proxies))
 
     good = 0
@@ -111,34 +111,34 @@ async def main() -> None:
     for p, r in zip(proxies, results):
         print(f"=== {r['proxy']}")
         if r["error"]:
-            print(f"    ПОМИЛКА: {r['error']}")
+            print(f"    ERROR: {r['error']}")
             continue
         ok = r["codes"].get(200, 0)
         total = sum(r["codes"].values())
         avg = sum(r["times"]) / len(r["times"]) if r["times"] else 0
-        print(f"    коди: {dict(r['codes'])} · успішних {ok}/{total} · середня затримка {avg:.2f} с")
+        print(f"    codes: {dict(r['codes'])} · successful {ok}/{total} · average latency {avg:.2f} s")
         if r["first_429"]:
-            print(f"    перший 429 на запиті №{r['first_429']}")
+            print(f"    first 429 on request #{r['first_429']}")
         if total and ok == total:
             good += 1
             working.append(p)
-            print("    ВЕРДИКТ: ПРАЦЮЄ (без 429)")
+            print("    VERDICT: WORKS (no 429)")
         elif ok == 0:
-            print("    ВЕРДИКТ: НЕ ПІДХОДИТЬ (жодного успішного запиту)")
+            print("    VERDICT: NOT SUITABLE (no successful request)")
         else:
-            print("    ВЕРДИКТ: НЕСТАБІЛЬНО (є помилки або 429)")
-    print(f"\nПідходять: {good} з {len(results)}. Скопіюй весь вивід вище.")
+            print("    VERDICT: UNSTABLE (errors or 429)")
+    print(f"\nSuitable: {good} of {len(results)}. Copy the whole output above.")
 
-    # Якщо папку /out змонтовано — кладемо туди proxies.ok.txt лише з робочими проксі
+    # If /out is mounted, put proxies.ok.txt there with the working proxies only
     out_dir = os.getenv("OUT_DIR", "/out")
     if os.path.isdir(out_dir):
         path = os.path.join(out_dir, "proxies.ok.txt")
         try:
             with open(path, "w", encoding="utf-8") as f:
                 f.write("\n".join(working) + ("\n" if working else ""))
-            print(f"Робочі проксі ({len(working)}) записано у proxies.ok.txt")
+            print(f"Working proxies ({len(working)}) saved to proxies.ok.txt")
         except OSError as e:
-            print(f"Не вдалося записати proxies.ok.txt: {e}")
+            print(f"Could not write proxies.ok.txt: {e}")
 
 
 asyncio.run(main())

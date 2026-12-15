@@ -1,8 +1,17 @@
+# Secrets and data: never go into the image
+.env
+proxies.txt
+proxies.*.txt
+*.db
+
+# Misc
+.git
+.gitignore
 venv/
+.venv/
 __pycache__/
 *.pyc
-.env
-*.db
 debug_catalog.html
 probe_result.json
-DEPLOY.md
+docs/
+README.md

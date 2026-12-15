@@ -2,21 +2,21 @@ services:
   bot:
     build: .
     container_name: vinted-bot
-    restart: unless-stopped        # сам стартує після збою і після перезавантаження сервера
-    env_file: .env                 # токен та налаштування
-    dns:                           # власні DNS: захист від збоїв DNS сервера
+    restart: unless-stopped        # starts by itself after a crash and after a server reboot
+    env_file: .env                 # token and settings
+    dns:                           # own DNS servers: protection against failures of the server's DNS
       - 1.1.1.1
       - 8.8.8.8
     environment:
-      DB_PATH: /data/vinted.db     # база лежить у томі і не губиться при оновленні
-      PROXIES_FILE: /proxies.txt   # список проксі (файл лежить поруч, у образ не потрапляє)
+      DB_PATH: /data/vinted.db     # the database lives in a volume and survives updates
+      PROXIES_FILE: /proxies.txt   # proxy list (the file lies next to this one and never goes into the image)
     volumes:
       - vinted_data:/data
       - ./proxies.txt:/proxies.txt:ro
     logging:
       driver: json-file
       options:
-        max-size: "10m"            # логи не роздуються
+        max-size: "10m"            # logs do not grow without limit
         max-file: "3"
 
 volumes:

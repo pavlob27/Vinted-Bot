@@ -1,4 +1,4 @@
-"""Додаткові фільтри користувача (поверх ссилки Vinted)."""
+"""Extra user filters (applied on top of the Vinted link)."""
 import re
 
 

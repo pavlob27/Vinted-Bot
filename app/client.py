@@ -10,9 +10,11 @@ from urllib.parse import parse_qsl, urlencode, urlparse
 
 import httpx
 
+from i18n import t
+
 log = logging.getLogger(__name__)
 
-# Параметри зі сторінки, які ми задаємо самі
+# Page parameters that we set ourselves
 DROP_PARAMS = {"page", "per_page", "order", "time", "search_id", "srt_item_id"}
 DEBUG_FILE = "debug_catalog.html"
 
@@ -26,7 +28,7 @@ HEADERS = {
 }
 
 
-# API визначає мову відповіді за заголовком Locale (а не Accept-Language)
+# The API picks the response language from the Locale header (not Accept-Language)
 LOCALES = {
     "pl": "pl-PL", "de": "de-DE", "fr": "fr-FR", "it": "it-IT", "es": "es-ES",
     "cz": "cs-CZ", "sk": "sk-SK", "nl": "nl-NL", "lt": "lt-LT", "pt": "pt-PT",
@@ -37,7 +39,7 @@ LOCALES = {
 
 
 def locale_for(domain: str) -> str | None:
-    """vinted.pl -> pl-PL. Для невідомого домену заголовок не додаємо."""
+    """vinted.pl -> pl-PL. For an unknown domain no header is added."""
     return LOCALES.get(domain.removeprefix("vinted."))
 
 
@@ -50,15 +52,15 @@ class RateLimited(VintedError):
 
 
 class Blocked(VintedError):
-    """403 навіть після оновлення cookie: цей IP, схоже, заблокований."""
+    """403 even after refreshing the cookie: this IP seems to be blocked."""
 
 
 class NetworkError(VintedError):
-    """Збій мережі (DNS, таймаут, обрив). Повторний запит іншим шляхом не допоможе."""
+    """Network failure (DNS, timeout, reset). Retrying another way will not help."""
 
 
 def build_url(domain: str, target: str) -> str:
-    """target = '/catalog/2536-slug?brand_ids[]=53' (або старий формат: лише query)."""
+    """target = '/catalog/2536-slug?brand_ids[]=53' (or the old format: query only)."""
     if target.startswith("/"):
         path, _, query = target.partition("?")
     else:
@@ -68,13 +70,13 @@ def build_url(domain: str, target: str) -> str:
     return f"https://www.{domain}{path}?{urlencode(pairs)}"
 
 
-# ---------- парсинг сторінки каталогу (дані Next.js у самій сторінці) ----------
+# ---------- parsing the catalog page (Next.js data inside the page) ----------
 _PUSH_RE = re.compile(r'self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)')
 _ITEMS_MARKER = '"items":{"items":['
 
 
 def _clean(value) -> str:
-    """Vinted кладе '$undefined' замість порожніх значень."""
+    """Vinted puts '$undefined' instead of empty values."""
     if isinstance(value, str) and not value.startswith("$"):
         return value
     return ""
@@ -94,7 +96,7 @@ def _money(obj) -> str:
 
 
 def parse_catalog_html(text: str, domain: str) -> list[dict] | None:
-    """Повертає список оголошень або None, якщо дані на сторінці не знайдено."""
+    """Returns the list of listings, or None if no data is found on the page."""
     chunks = []
     for m in _PUSH_RE.finditer(text):
         try:
@@ -123,8 +125,7 @@ def parse_catalog_html(text: str, domain: str) -> list[dict] | None:
         price = _money(pi.get("price"))
         total = _money(pi.get("totalItemPrice"))
         price_text = price or "—"
-        if price and total and total != price:
-            price_text += f" (разом {total})"
+        total_text = total if (price and total and total != price) else ""
 
         box = pi.get("itemBox") or {}
         photos = pi.get("photos") or []
@@ -136,8 +137,9 @@ def parse_catalog_html(text: str, domain: str) -> list[dict] | None:
 
         items[item_id] = {
             "id": item_id,
-            "title": pi.get("title") or "Без назви",
+            "title": pi.get("title") or "",
             "price": price_text,
+            "total": total_text,
             "brand": _clean(box.get("firstLine")),
             "size": _clean(box.get("secondLine")),
             "url": url,
@@ -147,26 +149,26 @@ def parse_catalog_html(text: str, domain: str) -> list[dict] | None:
     return list(items.values())
 
 
-# ---------- швидкий шлях: JSON endpoint api.<домен>/svc-catalogue/items ----------
+# ---------- fast path: JSON endpoint api.<domain>/svc-catalogue/items ----------
 PER_PAGE = "20"
 
 
-# Нові оголошення Vinted вставляє в список НЕ зверху (за тестом: медіана позиції 15, інколи 95),
-# тому читаємо глибоко. Більше 96 за раз API не віддає.
+# Vinted does NOT insert new listings at the top of the list (measured: median position 15, sometimes 95),
+# so we read deep. The API never returns more than 96 at once.
 DEEP_PER_PAGE = os.getenv("DEEP_PER_PAGE", "96")
-# як часто оновлювати сесію (cookie), секунд; 0 = ніколи. Стара сесія іноді віддає каталог, що «завмер»
+# how often to refresh the session (cookie), seconds; 0 = never. An old session sometimes returns a "frozen" catalog
 SESSION_ROTATE_S = float(os.getenv("SESSION_ROTATE_S", "600"))
 
 
 def per_page_for(interval: float | None) -> str:
-    """Скільки оголошень читати за повну перевірку (параметр інтервалу лишено для сумісності)."""
+    """How many listings to read in a full check (the interval parameter is kept for compatibility)."""
     return DEEP_PER_PAGE
 
 
-# Vinted кешує відповіді API приблизно на 2 хвилини за ключем запиту, у який входять price_to / price_from
-# (вимір у браузері: звичайний запит оновлюється пачками раз на 2 хв, а запит із щоразу іншим price_to
-# отримує нові оголошення безперервно, у середньому на ~40 с раніше). Тому кожен запит робимо з унікальним
-# значенням цих параметрів, не змінюючи результат: оголошення за межами ціни користувача відкидаємо самі.
+# Vinted caches API responses for about 2 minutes by a request key that includes price_to / price_from
+# (measured in a browser: a normal request is refreshed in bursts once per 2 min, while a request with a different
+# price_to every time receives new listings continuously, about 40 s earlier on average). So every request is made with a unique
+# value of these parameters without changing the result: listings outside the user's price range are dropped by us.
 CACHE_BUST = os.getenv("CACHE_BUST", "1") != "0"
 _bust_n = random.randrange(0, 10**6)
 
@@ -179,23 +181,23 @@ def _num(v: str) -> float | None:
 
 
 def bust_params(pairs: list[tuple[str, str]]) -> tuple[list[tuple[str, str]], float | None, float | None]:
-    """(параметри з унікальним ключем кешу, нижня межа ціни, верхня межа ціни користувача)."""
+    """(parameters with a unique cache key, lower price bound, upper price bound of the user)."""
     global _bust_n
     d = dict(pairs)
     hi = _num(d["price_to"]) if "price_to" in d else None
     lo = _num(d["price_from"]) if "price_from" in d else None
     if ("price_to" in d and hi is None) or ("price_from" in d and lo is None):
-        return pairs, None, None  # дивне значення: нічого не чіпаємо
+        return pairs, None, None  # odd value: leave everything untouched
     _bust_n += 1
     n = _bust_n
     out = [(k, v) for k, v in pairs if k not in ("price_to", "price_from")]
     if hi is None:
-        # верхньої межі немає: щоразу інше велике число, на результат не впливає
+        # no upper bound: a different big number every time, it does not affect the result
         out.append(("price_to", str(1_000_000 + random.randrange(900_000_000))))
         if lo is not None:
             out.append(("price_from", d["price_from"]))
         return out, lo, None
-    # верхня межа є: додаємо копійки (до +0,99) і трохи опускаємо нижню (до -0,99); комбінацій 99*99
+    # an upper bound exists: add cents (up to +0.99) and lower the lower bound a little (down to -0.99); 99*99 combinations
     a, b = n % 99 + 1, (n // 99) % 99
     out.append(("price_to", f"{hi + a / 100:.2f}"))
     base_lo = lo or 0.0
@@ -210,7 +212,7 @@ def _outside_price(item: dict, lo: float | None, hi: float | None) -> bool:
     return (hi is not None and pv > hi + 1e-9) or (lo is not None and pv < lo - 1e-9)
 
 
-# Перевірено тестом: категорія, бренд, розмір, стан реально фільтрують. Старі (brand_ids, catalog[]...) API ігнорує.
+# Verified by a test: category, brand, size, condition really filter. Old ones (brand_ids, catalog[]...) are ignored by the API.
 API_RENAMES = {
     "catalog[]": "attribute_ids[catalog]",
     "catalog_ids[]": "attribute_ids[catalog]",
@@ -223,14 +225,14 @@ API_RENAMES = {
     "status_ids[]": "attribute_ids[status]",
     "status_ids": "attribute_ids[status]",
 }
-# Колір і матеріал НЕ перевірені: з ними бот іде через сторінку (повільніше, але точно).
+# Colour and material are NOT verified: with them the bot goes through the page (slower, but exact).
 API_PASSTHROUGH = {"search_text", "price_from", "price_to", "currency"}
 API_IGNORED = DROP_PARAMS | {"disabled_personalization"}
 
 
 def to_api_params(target: str) -> list[tuple[str, str]] | None:
-    """Переводить фільтри зі ссилки в параметри швидкого API.
-    Повертає None, якщо є фільтр, який ми не перевіряли (тоді йдемо через сторінку)."""
+    """Converts the filters of a link into parameters of the fast API.
+    Returns None if there is a filter we have not verified (then we go through the page)."""
     if target.startswith("/"):
         path, _, query = target.partition("?")
     else:
@@ -247,7 +249,7 @@ def to_api_params(target: str) -> list[tuple[str, str]] | None:
         else:
             return None
 
-    # Категорія може бути в шляху: /catalog/2536-jackets
+    # The category may be in the path: /catalog/2536-jackets
     m = re.match(r"^/catalog/(\d+)", path)
     if m and "attribute_ids[catalog]" not in grouped:
         grouped["attribute_ids[catalog]"] = [m.group(1)]
@@ -256,7 +258,7 @@ def to_api_params(target: str) -> list[tuple[str, str]] | None:
 
 
 def _photo_ts(photo: dict) -> float | None:
-    """Час публікації за версією Vinted (саме з нього сайт рахує «teraz / 2 хв тому»)."""
+    """Publication time according to Vinted (the site computes "teraz / 2 min ago" from it)."""
     for src in (photo.get("high_resolution"), photo):
         if isinstance(src, dict):
             ts = src.get("timestamp")
@@ -269,8 +271,7 @@ def normalize_api_item(it: dict, domain: str) -> dict:
     price = _money_api(it.get("price"))
     total = _money_api(it.get("total_item_price"))
     price_text = price or "—"
-    if price and total and total != price:
-        price_text += f" (разом {total})"
+    total_text = total if (price and total and total != price) else ""
 
     box = it.get("item_box") or {}
     photo = it.get("photo") or {}
@@ -278,8 +279,9 @@ def normalize_api_item(it: dict, domain: str) -> dict:
 
     return {
         "id": int(it["id"]),
-        "title": it.get("title") or "Без назви",
+        "title": it.get("title") or "",
         "price": price_text,
+        "total": total_text,
         "brand": box.get("first_line") or "",
         "size": box.get("second_line") or "",
         "url": path if path.startswith("http") else f"https://www.{domain}{path}",
@@ -296,52 +298,52 @@ def _money_api(obj) -> str:
 
 
 def normalize(item: dict, domain: str) -> dict:
-    return item  # обидва шляхи вже віддають потрібний формат
+    return item  # both paths already return the needed format
 
 
-# ---------- пул проксі ----------
-BAN_429 = 60          # на скільки секунд відключаємо проксі після 429
-BAN_403 = 300         # ... після 403
-BAN_NET = 20          # ... після мережевого збою
-MAX_TRIES = 3         # скільки різних проксі пробуємо за один запит
-PROXY_TIMEOUT = 8     # через проксі чекаємо менше, щоб швидко перейти до іншого
+# ---------- proxy pool ----------
+BAN_429 = 60          # for how many seconds a proxy is disabled after a 429
+BAN_403 = 300         # ... after a 403
+BAN_NET = 20          # ... after a network failure
+MAX_TRIES = 3         # how many different proxies are tried per request
+PROXY_TIMEOUT = 8     # wait less through a proxy to switch to another one quickly
 
 
 def _mask(proxy: str) -> str:
-    """Лише хост і порт: логін і пароль у логи не потрапляють."""
+    """Host and port only: the login and password never reach the logs."""
     u = urlparse(proxy)
     return f"{u.hostname}:{u.port}" if u.hostname else "?"
 
 
 def _normalize_proxy(line: str) -> str | None:
-    """Приводить рядок до http://[логін:пароль@]хост:порт. None, якщо формат незрозумілий."""
+    """Converts a line to http://[login:password@]host:port. None if the format is unclear."""
     line = line.strip().strip(",;")
     if "://" in line:
         scheme = line.split("://", 1)[0].lower()
         if scheme.startswith("socks"):
-            log.warning("SOCKS-проксі не підтримуються (потрібен тип HTTP/HTTPS), рядок пропущено")
+            log.warning("SOCKS proxies are not supported (HTTP/HTTPS type is required), line skipped")
             return None
         return line
-    if "@" in line:  # логін:пароль@хост:порт
+    if "@" in line:  # login:password@host:port
         return f"http://{line}"
     parts = line.split(":")
     if len(parts) == 5 and re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", parts[4]):
-        parts = parts[:4]  # хост:порт:логін:пароль:IP — п'яте поле (IP) відкидаємо
-    if len(parts) == 4:  # хост:порт:логін:пароль
+        parts = parts[:4]  # host:port:login:password:IP: the fifth field (IP) is dropped
+    if len(parts) == 4:  # host:port:login:password
         host, port, user, pwd = parts
         return f"http://{user}:{pwd}@{host}:{port}"
-    if len(parts) == 2 and parts[1].isdigit():  # хост:порт (авторизація за IP сервера, без логіна)
+    if len(parts) == 2 and parts[1].isdigit():  # host:port (authorization by the server IP, no login)
         return f"http://{parts[0]}:{parts[1]}"
     return None
 
 
 def load_proxies(path: str) -> list[str]:
-    """Файл: по одному проксі на рядок. Формати: http://логін:пароль@хост:порт, логін:пароль@хост:порт,
-    хост:порт:логін:пароль, хост:порт (якщо проксі авторизує за IP сервера). Порожні рядки та # ігноруються."""
+    """File: one proxy per line. Formats: http://login:password@host:port, login:password@host:port,
+    host:port:login:password, host:port (if the proxy authorizes by the server IP). Empty lines and # are ignored."""
     if not path or not os.path.isfile(path):
         return []
     out, skipped = [], 0
-    with open(path, encoding="utf-8-sig") as f:  # utf-8-sig: прибирає невидимий BOM з початку файлу з Windows
+    with open(path, encoding="utf-8-sig") as f:  # utf-8-sig: removes the invisible BOM at the start of a Windows file
         for line in f:
             line = line.strip()
             if not line or line.startswith("#"):
@@ -352,23 +354,23 @@ def load_proxies(path: str) -> list[str]:
             else:
                 skipped += 1
     if skipped:
-        log.warning("Проксі: пропущено %d рядків невідомого формату (завантажено %d)", skipped, len(out))
+        log.warning("Proxies: skipped %d lines of unknown format (loaded %d)", skipped, len(out))
     return out
 
 
 class Slot:
-    """Один «вихід в інтернет»: проксі (або пряме з'єднання) зі своїми cookie."""
+    """One "way out to the internet": a proxy (or a direct connection) with its own cookies."""
 
     def __init__(self, idx: int, proxy: str | None) -> None:
         self.idx = idx
         self.proxy = proxy
-        self.name = _mask(proxy) if proxy else "напряму"
+        self.name = _mask(proxy) if proxy else "direct"
         self.clients: dict[str, httpx.AsyncClient] = {}
         self.locks: dict[str, asyncio.Lock] = {}
         self.banned_until = 0.0
         self.ban_reason = ""
-        self.cookie_born: dict[str, float] = {}  # коли отримано cookie для домену
-        # у кожного слота свій момент оновлення сесії, щоб усі не оновлювались одночасно
+        self.cookie_born: dict[str, float] = {}  # when the cookie for a domain was obtained
+        # every slot has its own session refresh moment so they do not all refresh at once
         self.rotate_s = SESSION_ROTATE_S * random.uniform(0.7, 1.3)
         self.last_used = 0.0
         self.ok = 0
@@ -380,7 +382,7 @@ class Slot:
         return time.monotonic() < self.banned_until
 
     def ban(self, seconds: float, reason: str) -> None:
-        if self.proxy:  # пряме з'єднання не відключаємо: інакше бот зупиниться
+        if self.proxy:  # a direct connection is never disabled: otherwise the bot would stop
             self.banned_until = time.monotonic() + seconds
             self.ban_reason = reason
 
@@ -399,33 +401,33 @@ class VintedClient:
     def __init__(self, proxies: list[str] | None = None) -> None:
         self._slots = [Slot(i, p) for i, p in enumerate(proxies)] if proxies else [Slot(0, None)]
         self._announced: set[str] = set()
-        self._traffic: deque[tuple[float, int]] = deque(maxlen=100000)  # (час, байтів)
+        self._traffic: deque[tuple[float, int]] = deque(maxlen=100000)  # (time, bytes)
         self._started = time.monotonic()
         self.bytes_total = 0
-        self.avg_deep_bytes = 41000.0  # середній розмір відповіді на 96 оголошень (уточнюється з реальних запитів)
-        self.bytes_html = 0   # з них — читання повної сторінки (режим «сторінка»)
-        # сторінка важить ~3,7 МБ: не парсимо кілька одночасно (економія пам'яті)
+        self.avg_deep_bytes = 41000.0  # average response size for 96 listings (refined from real requests)
+        self.bytes_html = 0   # of which: reading the full page ("page" mode)
+        # a page weighs ~3.7 MB: do not parse several at once (saves memory)
         self._html_sem = asyncio.Semaphore(1)
 
-    # ----- пул -----
+    # ----- pool -----
     @property
     def pool_size(self) -> int:
         return len(self._slots)
 
-    def pool_summary(self) -> str | None:
-        """Рядок для /status. None, якщо проксі не використовуються."""
+    def pool_summary(self, lang: str = "en") -> str | None:
+        """A line for /status. None if no proxies are used."""
         if not self._slots[0].proxy:
             return None
         banned = [s for s in self._slots if s.banned]
         rl = sum(s.rate_limited for s in self._slots)
         net = sum(s.net_errors for s in self._slots)
-        text = f"Проксі: {len(self._slots) - len(banned)} активних з {len(self._slots)}"
+        text = t(lang, "pool_active", active=len(self._slots) - len(banned), total=len(self._slots))
         if banned:
-            text += " (відключені: " + ", ".join(s.name for s in banned) + ")"
-        return text + f" · 429: {rl} · мережевих збоїв: {net}"
+            text += t(lang, "pool_banned", names=", ".join(s.name for s in banned))
+        return text + t(lang, "pool_tail", rl=rl, net=net)
 
     def _pick(self) -> Slot | None:
-        """Вільний слот, яким користувались найдавніше (рівномірний розподіл)."""
+        """A free slot that was used the longest time ago (even distribution)."""
         free = [s for s in self._slots if not s.banned]
         if not free:
             return None
@@ -434,7 +436,7 @@ class VintedClient:
         return slot
 
     async def _run(self, op):
-        """Виконує op(slot); при 429/403/збої мережі відключає проксі й пробує інший."""
+        """Runs op(slot); on 429/403/network failure disables the proxy and tries another one."""
         last: Exception | None = None
         for _ in range(min(MAX_TRIES, len(self._slots))):
             slot = self._pick()
@@ -453,16 +455,16 @@ class VintedClient:
                 last = e
             except NetworkError as e:
                 slot.net_errors += 1
-                slot.ban(BAN_NET, "мережа")
+                slot.ban(BAN_NET, "network")
                 last = e
-                log.info("Проксі %s: %s", slot.name, e)
+                log.info("Proxy %s: %s", slot.name, e)
         if last is not None:
             raise last
-        # усі слоти відключені: скажемо, чому
+        # all slots are disabled: say why
         soon = min(self._slots, key=lambda s: s.banned_until)
-        if soon.ban_reason == "мережа":
-            raise NetworkError("усі проксі тимчасово недоступні (мережа)")
-        raise RateLimited("усі проксі тимчасово відключені")
+        if soon.ban_reason == "network":
+            raise NetworkError("all proxies are temporarily unavailable (network)")
+        raise RateLimited("all proxies are temporarily disabled")
 
     def _note_bytes(self, r) -> None:
         n = int(getattr(r, "num_bytes_downloaded", 0) or 0)
@@ -471,13 +473,13 @@ class VintedClient:
             self._traffic.append((time.monotonic(), n))
 
     def traffic_stats(self, window: float = 60.0) -> dict:
-        """Реальний трафік (те, що рахує постачальник проксі): швидкість і прогноз."""
+        """Real traffic (what the proxy provider counts): rate and forecast."""
         now = time.monotonic()
         while self._traffic and now - self._traffic[0][0] > 300:
             self._traffic.popleft()
         span = min(window, now - self._started) or 1.0
         recent = sum(b for t, b in self._traffic if now - t <= window)
-        rate = recent / span  # байт/с
+        rate = recent / span  # bytes/s
         return {
             "rate_kb": rate / 1024,
             "day_gb": rate * 86400 / 1e9,
@@ -488,44 +490,44 @@ class VintedClient:
 
     # ----- HTTP -----
     async def _get(self, client: httpx.AsyncClient, url: str, **kwargs) -> httpx.Response:
-        """GET із нормальною обробкою мережевих збоїв."""
+        """GET with proper handling of network failures."""
         for attempt in range(2):
             try:
                 r = await client.get(url, **kwargs)
                 self._note_bytes(r)
                 return r
             except httpx.RemoteProtocolError as e:
-                # Сервер закрив HTTP/2-з'єднання (напр. після ~20 тис. запитів): пул відкриє нове
+                # The server closed the HTTP/2 connection (e.g. after ~20k requests): the pool will open a new one
                 if attempt == 0:
-                    log.info("З'єднання закрито сервером, повторюю запит")
+                    log.info("Connection closed by the server, repeating the request")
                     continue
-                raise NetworkError(f"з'єднання закрито сервером ({type(e).__name__})") from e
+                raise NetworkError(f"connection closed by the server ({type(e).__name__})") from e
             except httpx.TimeoutException as e:
-                raise NetworkError(f"таймаут ({type(e).__name__})") from e
+                raise NetworkError(f"timeout ({type(e).__name__})") from e
             except httpx.TransportError as e:
-                raise NetworkError(f"мережа: {type(e).__name__}") from e
-        raise NetworkError("не вдалося виконати запит")
+                raise NetworkError(f"network: {type(e).__name__}") from e
+        raise NetworkError("could not complete the request")
 
     async def _refresh_cookies(self, domain: str, slot: Slot, only_if_older: float | None = None) -> None:
         client = slot.client(domain)
         async with slot.locks[domain]:
-            # планове оновлення: якщо поки чекали замок, хтось уже оновив — вдруге не треба
+            # scheduled refresh: if someone refreshed while we waited for the lock, no need to do it again
             if only_if_older is not None and client.cookies and \
                     time.monotonic() - slot.cookie_born.get(domain, 0.0) < only_if_older:
                 return
             client.cookies.clear()
             r = await self._get(client, f"https://www.{domain}/")
             if r.status_code == 429:
-                raise RateLimited("429 при отриманні cookie")
+                raise RateLimited("429 while getting the cookie")
             if r.status_code == 403:
-                raise Blocked("403 при отриманні cookie")
+                raise Blocked("403 while getting the cookie")
             if r.status_code >= 400:
-                raise VintedError(f"Головна сторінка: HTTP {r.status_code}")
+                raise VintedError(f"Home page: HTTP {r.status_code}")
             slot.cookie_born[domain] = time.monotonic()
-            log.info("Cookie оновлено для %s (%s)", domain, slot.name)
+            log.info("Cookie refreshed for %s (%s)", domain, slot.name)
 
     async def _ensure_cookies(self, domain: str, slot: Slot) -> None:
-        """Є cookie й вони не застарі. Стара сесія Vinted може тихо віддавати завмерлий каталог."""
+        """Cookies exist and are not stale. An old Vinted session can silently return a frozen catalog."""
         client = slot.client(domain)
         age = time.monotonic() - slot.cookie_born.get(domain, 0.0)
         if not client.cookies:
@@ -541,17 +543,17 @@ class VintedClient:
     async def fetch_items(self, domain: str, target: str, per_page: str | None = None) -> list[dict]:
         pairs = to_api_params(target)
         if pairs is not None:
-            self._announce(f"{domain}{target}", f"Режим: швидкий API ({domain}): {target[:70]}")
+            self._announce(f"{domain}{target}", f"Mode: fast API ({domain}): {target[:70]}")
             try:
                 return await self._run(lambda s: self._fetch_api(domain, pairs, s, per_page or PER_PAGE))
             except (RateLimited, NetworkError, Blocked):
-                raise  # мережа лежить або IP заблоковано: читати 3,7 МБ сторінку немає сенсу
+                raise  # the network is down or the IP is blocked: reading a 3.7 MB page makes no sense
             except VintedError as e:
-                log.warning("Швидкий API не спрацював (%s), читаю сторінку", e)
+                log.warning("The fast API failed (%s), reading the page", e)
         else:
             self._announce(
                 f"{domain}{target}",
-                f"Режим: сторінка ({domain}): у ссилці є фільтр, якого швидкий API не підтримує",
+                f"Mode: page ({domain}): the link has a filter that the fast API does not support",
             )
         return await self._run(lambda s: self._fetch_html(domain, target, s))
 
@@ -592,7 +594,7 @@ class VintedClient:
                 await self._refresh_cookies(domain, slot)
                 continue
             if r.status_code == 429:
-                raise RateLimited("429 від Vinted")
+                raise RateLimited("429 from Vinted")
             if r.status_code == 403:
                 raise Blocked("API HTTP 403")
             if r.status_code >= 400:
@@ -600,9 +602,9 @@ class VintedClient:
             try:
                 data = r.json()
             except ValueError as e:
-                raise VintedError("API повернув не JSON") from e
+                raise VintedError("The API did not return JSON") from e
             if not isinstance(data, dict) or "items" not in data:
-                raise VintedError("У відповіді API немає поля 'items' (формат змінився?)")
+                raise VintedError("The API response has no 'items' field (did the format change?)")
             if per_page == DEEP_PER_PAGE:
                 n = int(getattr(r, "num_bytes_downloaded", 0) or 0)
                 if n:
@@ -612,7 +614,7 @@ class VintedClient:
                 items = [i for i in items if not _outside_price(i, lo, hi)]
             return items
 
-        raise VintedError("API: не вдалося після оновлення cookie")
+        raise VintedError("API: failed after refreshing the cookie")
 
     async def _fetch_html(self, domain: str, target: str, slot: Slot) -> list[dict]:
         async with self._html_sem:
@@ -630,7 +632,7 @@ class VintedClient:
                 await self._refresh_cookies(domain, slot)
                 continue
             if r.status_code == 429:
-                raise RateLimited("429 від Vinted")
+                raise RateLimited("429 from Vinted")
             if r.status_code == 403:
                 raise Blocked("HTTP 403")
             if r.status_code >= 400:
@@ -641,11 +643,11 @@ class VintedClient:
                 with open(DEBUG_FILE, "w", encoding="utf-8") as f:
                     f.write(r.text)
                 raise VintedError(
-                    f"На сторінці не знайдено список оголошень. HTML збережено у {DEBUG_FILE}"
+                    f"No listing list found on the page. HTML saved to {DEBUG_FILE}"
                 )
             return items
 
-        raise VintedError("Не вдалося отримати дані після оновлення cookie")
+        raise VintedError("Could not get data after refreshing the cookie")
 
     async def close(self) -> None:
         for s in self._slots:

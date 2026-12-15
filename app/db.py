@@ -15,11 +15,12 @@ CREATE TABLE IF NOT EXISTS accounts (
     full_name     TEXT NOT NULL DEFAULT '',
     status        TEXT NOT NULL DEFAULT 'pending',   -- pending | active | blocked
     tariff        TEXT NOT NULL DEFAULT 'free',
-    tariff_until  INTEGER,                           -- unix-час, NULL = безстроково
+    tariff_until  INTEGER,                           -- unix time, NULL = no expiry
     reminded      INTEGER NOT NULL DEFAULT 0,
-    quiet_from    INTEGER,                           -- година 0-23, NULL = вимкнено
+    quiet_from    INTEGER,                           -- hour 0-23, NULL = off
     quiet_to      INTEGER,
-    created_at    INTEGER NOT NULL DEFAULT 0
+    created_at    INTEGER NOT NULL DEFAULT 0,
+    lang          TEXT NOT NULL DEFAULT ''           -- interface language: en | uk ('' = not chosen yet)
 );
 
 CREATE TABLE IF NOT EXISTS tariffs (
@@ -64,13 +65,13 @@ CREATE INDEX IF NOT EXISTS idx_searches_user ON searches (user_id);
 
 DEFAULT_TARIFFS = [
     # name, title, max_searches, interval_sec, sort
-    ("free", "Безкоштовний", 2, 30, 1),
-    ("basic", "Базовий", 5, 10, 2),
+    ("free", "Free", 2, 30, 1),
+    ("basic", "Basic", 5, 10, 2),
     ("pro", "Pro", 15, 2, 3),
-    ("admin", "Адмін", 100, 1, 99),
+    ("admin", "Admin", 100, 1, 99),
 ]
 
-# ефективний тариф: якщо термін вийшов, діє безкоштовний (параметр: поточний час)
+# effective plan: if the term has ended, the free plan applies (parameter: current time)
 EFF = "CASE WHEN a.tariff_until IS NOT NULL AND a.tariff_until < ? THEN 'free' ELSE a.tariff END"
 
 FILTER_COLUMNS = {"include_words", "exclude_words", "price_min", "price_max"}
@@ -93,7 +94,7 @@ class Database:
         if self.conn:
             await self.conn.close()
 
-    # ---------- міграція ----------
+    # ---------- migration ----------
     async def _add_column(self, table: str, column: str, ddl: str) -> None:
         cur = await self.conn.execute(f"PRAGMA table_info({table})")
         if column not in {r["name"] for r in await cur.fetchall()}:
@@ -114,9 +115,15 @@ class Database:
 
         await self.conn.execute("UPDATE seen_items SET seen_at = ? WHERE seen_at = 0", (now,))
         await self.conn.execute("CREATE INDEX IF NOT EXISTS idx_seen_at ON seen_items (seen_at)")
-        await self.conn.execute("UPDATE searches SET name = 'Пошук ' || id WHERE name = ''")
+        await self.conn.execute("UPDATE searches SET name = 'Search ' || id WHERE name = ''")
 
-        # Старі користувачі (таблиця users з попередньої версії) отримують доступ
+        # Accounts that existed before languages were introduced keep the old (Ukrainian) interface
+        cur = await self.conn.execute("PRAGMA table_info(accounts)")
+        if "lang" not in {r["name"] for r in await cur.fetchall()}:
+            await self.conn.execute("ALTER TABLE accounts ADD COLUMN lang TEXT NOT NULL DEFAULT ''")
+            await self.conn.execute("UPDATE accounts SET lang = 'uk'")
+
+        # Old users (the `users` table of a previous version) get access
         cur = await self.conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'users'"
         )
@@ -141,7 +148,7 @@ class Database:
             "INSERT OR IGNORE INTO settings (key, value) VALUES ('registration', 'approval')"
         )
 
-    # ---------- налаштування ----------
+    # ---------- settings ----------
     async def get_setting(self, key: str, default: str = "") -> str:
         cur = await self.conn.execute("SELECT value FROM settings WHERE key = ?", (key,))
         row = await cur.fetchone()
@@ -155,9 +162,9 @@ class Database:
         )
         await self.conn.commit()
 
-    # ---------- акаунти ----------
+    # ---------- accounts ----------
     async def get_account(self, user_id: int):
-        """Акаунт з ефективним тарифом: t_name, t_title, t_max, t_interval."""
+        """Account with its effective plan: t_name, t_title, t_max, t_interval."""
         now = int(time.time())
         cur = await self.conn.execute(
             "SELECT a.*, t.name AS t_name, t.title AS t_title, "
@@ -168,13 +175,21 @@ class Database:
         return await cur.fetchone()
 
     async def create_account(self, user_id: int, username: str, full_name: str,
-                             status: str, tariff: str = "free") -> None:
+                             status: str, tariff: str = "free", lang: str = "") -> None:
         await self.conn.execute(
-            "INSERT OR IGNORE INTO accounts (user_id, username, full_name, status, tariff, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (user_id, username or "", full_name or "", status, tariff, int(time.time())),
+            "INSERT OR IGNORE INTO accounts (user_id, username, full_name, status, tariff, created_at, lang) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (user_id, username or "", full_name or "", status, tariff, int(time.time()), lang),
         )
         await self.conn.commit()
+
+    async def set_lang(self, user_id: int, lang: str) -> None:
+        await self.conn.execute("UPDATE accounts SET lang = ? WHERE user_id = ?", (lang, user_id))
+        await self.conn.commit()
+
+    async def load_langs(self) -> dict[int, str]:
+        cur = await self.conn.execute("SELECT user_id, lang FROM accounts WHERE lang != ''")
+        return {r["user_id"]: r["lang"] for r in await cur.fetchall()}
 
     async def ensure_admin(self, user_id: int) -> None:
         await self.conn.execute(
@@ -261,7 +276,7 @@ class Database:
         await self.conn.execute("UPDATE accounts SET reminded = 1 WHERE user_id = ?", (user_id,))
         await self.conn.commit()
 
-    # ---------- тарифи ----------
+    # ---------- plans ----------
     async def list_tariffs(self, include_admin: bool = False):
         sql = "SELECT * FROM tariffs"
         if not include_admin:
@@ -275,11 +290,11 @@ class Database:
 
     async def update_tariff(self, name: str, column: str, value) -> None:
         if column not in TARIFF_COLUMNS:
-            raise ValueError("Недозволена колонка тарифу")
+            raise ValueError("Column not allowed for plans")
         await self.conn.execute(f"UPDATE tariffs SET {column} = ? WHERE name = ?", (value, name))
         await self.conn.commit()
 
-    # ---------- пошуки ----------
+    # ---------- searches ----------
     async def add_search(self, user_id: int, url: str, domain: str, params: str, name: str) -> int | None:
         cur = await self.conn.execute(
             "INSERT OR IGNORE INTO searches (user_id, url, domain, params, name) VALUES (?, ?, ?, ?, ?)",
@@ -340,7 +355,7 @@ class Database:
 
     async def set_filter(self, search_id: int, user_id: int, column: str, value) -> bool:
         if column not in FILTER_COLUMNS:
-            raise ValueError("Недозволена колонка фільтра")
+            raise ValueError("Column not allowed for filters")
         cur = await self.conn.execute(
             f"UPDATE searches SET {column} = ? WHERE id = ? AND user_id = ?",
             (value, search_id, user_id),
@@ -365,12 +380,12 @@ class Database:
         return cur.rowcount > 0
 
     async def pause_user_searches(self, user_id: int) -> None:
-        """Юзер заблокував бота: ставимо пошуки на паузу (їх можна повернути)."""
+        """The user blocked the bot: pause their searches (they can be resumed later)."""
         await self.conn.execute("UPDATE searches SET active = 0 WHERE user_id = ?", (user_id,))
         await self.conn.commit()
 
     async def enforce_limit(self, user_id: int) -> int:
-        """Якщо активних пошуків більше за ліміт тарифу, зайві (новіші) ставимо на паузу."""
+        """If there are more active searches than the plan allows, pause the extra (newer) ones."""
         acc = await self.get_account(user_id)
         if acc is None:
             return 0
@@ -392,9 +407,9 @@ class Database:
             total += await self.enforce_limit(r["user_id"])
         return total
 
-    # ---------- для монітора ----------
+    # ---------- for the monitor ----------
     async def search_intervals(self):
-        """Унікальні пошуки активних користувачів + найшвидший інтервал серед їхніх тарифів."""
+        """Unique searches of active users + the fastest interval among their plans."""
         now = int(time.time())
         cur = await self.conn.execute(
             "SELECT s.domain AS domain, s.params AS params, MIN(t.interval_sec) AS interval "
@@ -407,7 +422,7 @@ class Database:
         return await cur.fetchall()
 
     async def overview(self):
-        """Усі активні акаунти з їхніми пошуками (для адмін-огляду стану)."""
+        """All active accounts with their searches (for the admin overview)."""
         now = int(time.time())
         cur = await self.conn.execute(
             "SELECT a.user_id, a.full_name, a.username, t.title AS t_title, t.interval_sec AS t_interval, "
@@ -446,7 +461,7 @@ class Database:
         return await cur.fetchone() is not None
 
     async def mark_seen(self, domain: str, params: str, ids: list[int]) -> None:
-        """Позначає як бачені; для вже відомих оновлює час (щоб очищення їх не зачепило)."""
+        """Marks items as seen; for known ones refreshes the time (so cleanup does not touch them)."""
         if not ids:
             return
         now = int(time.time())
@@ -468,9 +483,9 @@ class Database:
         seen = {r["item_id"] for r in await cur.fetchall()}
         return [i for i in ids if i not in seen]
 
-    # ---------- резервні копії ----------
+    # ---------- backups ----------
     def _backup_sync(self, raw: str, gz: str) -> None:
-        """Консистентна копія працюючої бази (sqlite backup API) і стиснення."""
+        """Consistent copy of the running database (sqlite backup API), compressed."""
         src = sqlite3.connect(self.path)
         try:
             dst = sqlite3.connect(raw)
@@ -485,7 +500,7 @@ class Database:
         os.remove(raw)
 
     async def backup(self, backup_dir: str, keep: int = 7) -> str:
-        """Створює копію бази, лишає останні `keep` копій. Повертає шлях до .db.gz."""
+        """Creates a backup and keeps the last `keep` copies. Returns the path to the .db.gz."""
         os.makedirs(backup_dir, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         raw = os.path.join(backup_dir, f"vinted-{stamp}.db")
@@ -499,9 +514,9 @@ class Database:
             os.remove(os.path.join(backup_dir, old))
         return gz
 
-    # ---------- обслуговування ----------
+    # ---------- maintenance ----------
     async def cleanup_seen(self, max_age_days: int) -> int:
-        """Видаляє застарілі записи і записи пошуків, яких вже немає."""
+        """Deletes stale records and records of searches that no longer exist."""
         cutoff = int(time.time()) - max_age_days * 86400
         cur = await self.conn.execute("DELETE FROM seen_items WHERE seen_at < ?", (cutoff,))
         deleted = cur.rowcount

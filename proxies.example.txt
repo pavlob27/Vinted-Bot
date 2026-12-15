@@ -1,7 +1,7 @@
-# Приклад. Справжній файл proxies.txt у GitHub не потрапляє.
-# Формати (по одному проксі на рядок):
+# Example. The real proxies.txt never goes to GitHub.
+# Formats (one proxy per line):
 #   host:port:login:password
 #   login:password@host:port
 #   http://login:password@host:port
-#   host:port            (якщо проксі авторизує за IP сервера)
+#   host:port            (if the proxy authorizes by the server IP)
 203.0.113.10:8080:login:password

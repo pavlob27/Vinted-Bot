@@ -1,75 +1,77 @@
-# Деплой бота на VPS (Ubuntu) з нуля
+# Deploying the bot to a VPS (Ubuntu) from scratch
 
-Мета: бот працює 24/7 без твого комп'ютера, сам перезапускається після збою чи перезавантаження сервера.
+[Українська версія](DEPLOY.uk.md)
 
-## Перед початком
+Goal: the bot runs 24/7 without your computer and restarts itself after a crash or a server reboot.
 
-- Зупини бота на своєму комп'ютері, коли запустиш його на сервері. Два екземпляри з одним токеном одночасно працювати не можуть (буде помилка `Conflict`).
-- Файл `.env` містить токен бота. Нікому його не показуй. Якщо токен колись «засвітився», створи новий у @BotFather командою `/revoke`.
+## Before you start
 
-## 1. Створи SSH-ключ (це замість пароля)
+- Stop the bot on your computer when you start it on the server. Two instances with the same token cannot run at once (you will get a `Conflict` error).
+- The `.env` file contains the bot token. Do not show it to anyone. If the token has ever leaked, create a new one in @BotFather with `/revoke`.
 
-Деякі сервери (зокрема з Ubuntu 26.04) пускають лише за SSH-ключем. Ключ це пара файлів: **публічний** (його можна давати провайдеру) і **приватний** (його не показуй нікому і нікуди не завантажуй).
+## 1. Create an SSH key (instead of a password)
 
-У **PowerShell** на своєму комп'ютері:
+Some servers (for example with Ubuntu 26.04) accept only SSH keys. A key is a pair of files: a **public** one (you may give it to the provider) and a **private** one (never show it or upload it anywhere).
+
+In **PowerShell** on your computer:
 
 ```
 ssh-keygen -t ed25519
 ```
 
-На всі питання тисни Enter (папка за замовчуванням, пароль на ключ можна не ставити). Потім виведи публічний ключ:
+Press Enter at every question (default folder; a passphrase is optional). Then print the public key:
 
 ```
 type $env:USERPROFILE\.ssh\id_ed25519.pub
 ```
 
-З'явиться один довгий рядок, що починається з `ssh-ed25519`. Скопіюй його **повністю**. Файл `id_ed25519` (без `.pub`) нікому не відправляй.
+You will see one long line starting with `ssh-ed25519`. Copy it **completely**. Never send the file `id_ed25519` (without `.pub`) to anyone.
 
-## 2. Орендуй сервер
+## 2. Rent a server
 
-1. Обери провайдера з VPS (достатньо найменшого тарифу: 1 CPU, 1 ГБ RAM, 10 ГБ диска).
-2. Шаблон: **Ubuntu Server 24.04 або 26.04 LTS** (Docker підтримує обидві).
-3. У розділі Login Method вибери **SSH keys**, натисни **Add new**, дай ключу назву (наприклад, `my-pc`) і встав скопійований рядок. Збережи і познач цей ключ для сервера.
-4. Поле Initialization script залиш порожнім.
-5. Після створення знайди на сторінці сервера його **IP-адресу** і **ім'я користувача** для входу (зазвичай `root` або `ubuntu`, подивись у підказці провайдера).
+1. Pick a VPS provider (the smallest plan is enough: 1 CPU, 1 GB RAM, 10 GB disk).
+2. Template: **Ubuntu Server 24.04 or 26.04 LTS** (Docker supports both).
+3. Under Login Method choose **SSH keys**, press **Add new**, name the key (for example `my-pc`) and paste the copied line. Save it and select this key for the server.
+4. Leave the Initialization script field empty.
+5. After creation find the server's **IP address** and the **user name** to log in (usually `root` or `ubuntu`, see the provider's hint).
 
-## 3. Підключись до сервера
+## 3. Connect to the server
 
-У PowerShell (підстав свій IP і ім'я користувача):
+In PowerShell (use your own IP and user name):
 
 ```
 ssh root@123.45.67.89
 ```
 
-На питання `Are you sure you want to continue connecting` напиши `yes`. Пароль не питатиме, бо вхід іде за ключем. Далі всі команди з пунктів 4-7 виконуються **на сервері**. Якщо ім'я користувача не `root`, перед командами установки Docker додавай `sudo`.
+At `Are you sure you want to continue connecting` type `yes`. It will not ask for a password because you log in with the key. All commands of steps 4-7 are run **on the server**. If the user name is not `root`, add `sudo` before the Docker installation commands.
 
-## 4. Встанови Docker
+## 4. Install Docker
 
 ```
 curl -fsSL https://get.docker.com | sh
 ```
 
-Перевір: `docker --version` має показати версію.
+Check: `docker --version` should print a version.
 
-## 5. Спершу перевір, чи не заблокований IP сервера
+## 5. First check that the server IP is not blocked
 
-Це найважливіший крок. Vinted блокує IP дата-центрів частіше, ніж домашні, тож перш ніж щось налаштовувати, дізнайся, чи цей сервер взагалі пропускають.
+This is the most important step. Vinted blocks data-center IPs more often than home ones, so before configuring anything find out whether this server is let in at all.
 
-Створи папку і вийди з сервера, щоб завантажити файли:
+Create the folder and leave the server to upload the files:
 
 ```
 mkdir -p /opt/vinted-bot
 exit
 ```
 
-Тепер **на своєму комп'ютері** (PowerShell), у папці з ботом:
+Now **on your computer** (PowerShell), in the bot folder:
 
 ```
-cd C:\шлях\до\VintedBot
+cd C:\path\to\VintedBot
 scp -r app tools requirements.txt Dockerfile docker-compose.yml .dockerignore .env root@123.45.67.89:/opt/vinted-bot/
 ```
 
-(IP заміни на свій.) Потім знову підключись (`ssh root@IP`) і виконай:
+(Use your own IP.) Then connect again (`ssh root@IP`) and run:
 
 ```
 cd /opt/vinted-bot
@@ -78,96 +80,106 @@ docker compose build
 docker compose run --rm --no-deps bot python /app/probe_403.py none
 ```
 
-Дивись на вивід:
+Look at the output:
 
-- Рядок «Прямий запит із сервера для порівняння» закінчується `HTTP 200`: **усе гаразд, переходь до пункту 6.**
-- `HTTP 403` або `429`: цей IP заблокований. Варіанти: пересоздати сервер в іншому дата-центрі або в іншого провайдера і повторити перевірку, або підключити проксі (напиши мені, допишу підтримку проксі в код).
+- The line "Direct request from the server for comparison" ends with `HTTP 200`: **all good, go to step 6.**
+- `HTTP 403` or `429`: this IP is blocked. Options: recreate the server in another data center or at another provider and repeat the check, or use proxies (see "Proxies" below).
 
-## 6. Запусти бота
+## 6. Start the bot
 
 ```
 cd /opt/vinted-bot
 docker compose up -d
 ```
 
-Перевірка:
+Check:
 
 ```
-docker compose ps                    # стан: має бути "running"
-docker compose logs -f --tail 50     # логи в реальному часі (вийти: Ctrl+C, бот не зупиниться)
+docker compose ps                    # state: should be "running"
+docker compose logs -f --tail 50     # live logs (exit: Ctrl+C, the bot keeps running)
 ```
 
-У логах мають бути рядки `Start polling` і `Режим: швидкий API`. Напиши боту в Telegram `/status`.
+The logs should contain `Start polling` and `Mode: fast API`. Send `/status` to the bot in Telegram.
 
-Бот тепер автоматично запускається після перезавантаження сервера.
+The bot now starts automatically after a server reboot.
 
-## 7. Перенесення пошуків
+## 7. Moving your searches
 
-Найпростіше: додай свої пошуки в боті заново, надіславши ссилки. Старі оголошення бот сам позначить як побачені, тож спаму не буде.
+The easiest way: add your searches again by sending the links. The bot marks the old listings as seen by itself, so there will be no spam.
 
-## Щоденні команди (на сервері, у папці `/opt/vinted-bot`)
+## Everyday commands (on the server, in `/opt/vinted-bot`)
 
-| Що зробити | Команда |
+| What | Command |
 |---|---|
-| Подивитись логи | `docker compose logs -f --tail 100` |
-| Перезапустити | `docker compose restart` |
-| Зупинити | `docker compose down` |
-| Стан | `docker compose ps` |
+| View logs | `docker compose logs -f --tail 100` |
+| Restart | `docker compose restart` |
+| Stop | `docker compose down` |
+| State | `docker compose ps` |
 
-## Оновлення коду
+## Updating the code
 
-На своєму комп'ютері завантаж змінені файли (приклад для двох файлів):
+On your computer upload the changed files (an example for two files):
 
 ```
 scp app\client.py app\monitor.py root@123.45.67.89:/opt/vinted-bot/app/
 ```
 
-Потім на сервері:
+Then on the server:
 
 ```
 cd /opt/vinted-bot
 docker compose up -d --build
 ```
 
-База (пошуки і список побачених оголошень) при цьому **зберігається**.
+The database (searches and the list of seen listings) is **kept**.
 
-## Резервна копія бази
+## Manual database copy
 
 ```
 cd /opt/vinted-bot
 docker compose cp bot:/data/vinted.db ./vinted-backup.db
 ```
 
-## Якщо щось пішло не так
+## If something goes wrong
 
-- **`Conflict: terminated by other getUpdates request`**: десь ще працює інший екземпляр бота (наприклад, на твоєму комп'ютері). Зупини його.
-- **У логах `403` / `429` постійно**: Vinted обмежує цей IP. Збільш `CHECK_INTERVAL` у `.env` (наприклад до 3) і виконай `docker compose up -d`, або переходь на проксі.
-- **Бот не відповідає**: `docker compose logs --tail 100`, перевір токен у `.env`.
-- **Змінив `.env`**: щоб застосувалось, виконай `docker compose up -d` (він перестворить контейнер).
+- **`Conflict: terminated by other getUpdates request`**: another instance of the bot is still running somewhere (for example on your computer). Stop it.
+- **Constant `403` / `429` in the logs**: Vinted limits this IP. Raise `CHECK_INTERVAL` in `.env` (for example to 3) and run `docker compose up -d`, or switch to proxies.
+- **The bot does not answer**: `docker compose logs --tail 100`, check the token in `.env`.
+- **You changed `.env`**: run `docker compose up -d` to apply it (it recreates the container).
 
-## Резервні копії і відновлення
+## Backups and restoring
 
-Бот сам раз на добу створює копію бази, зберігає останні 7 на сервері (в томі `/data/backups`) і надсилає файл `vinted-....db.gz` адміну в Telegram. Копію можна зробити й вручну: «🛠 Адмін-панель → 💾 Резервна копія».
+Once a day the bot creates a copy of the database, keeps the last 7 on the server (in the `/data/backups` volume) and sends the file `vinted-....db.gz` to the admin in Telegram. You can also make one by hand: "🛠 Admin panel → 💾 Backup".
 
-**Збережи файли з Telegram у себе на комп'ютері.** Копії на самому сервері не допоможуть, якщо втратиш сервер.
+**Save the files from Telegram on your computer.** Copies on the server itself will not help if you lose the server.
 
-### Як відновити базу з копії
+### How to restore the database from a copy
 
-1. Розпакуй файл `vinted-....db.gz` (7-Zip на Windows) і отримаєш файл `.db`. Перейменуй його на `vinted.db`.
-2. Завантаж на сервер: `scp vinted.db root@IP:/opt/vinted-bot/`
-3. На сервері:
+1. Unpack `vinted-....db.gz` (7-Zip on Windows) to get a `.db` file. Rename it to `vinted.db`.
+2. Upload it to the server: `scp vinted.db root@IP:/opt/vinted-bot/`
+3. On the server:
 ```
 cd /opt/vinted-bot
 docker compose down
 docker compose run --rm -v /opt/vinted-bot/vinted.db:/restore.db bot sh -c "cp /restore.db /data/vinted.db"
 docker compose up -d
 ```
-Після цього всі користувачі, пошуки й тарифи повертаються до стану на момент копії.
+After that all users, searches and plans return to the state at the time of the copy.
 
-## Проксі (для швидких перевірок)
+## Proxies (for fast checks)
 
-1. Файл `proxies.txt` лежить у `/opt/vinted-bot` поряд із `docker-compose.yml`. Один проксі на рядок: `http://логін:пароль@хост:порт` або `хост:порт:логін:пароль`.
-2. `docker-compose.yml` підключає його в контейнер. У образ файл не потрапляє, а паролі не друкуються в логи.
-3. Якщо файл є, **усі** запити до Vinted йдуть тільки через проксі (по черзі). IP, що отримав 429/403, тимчасово відключається, решта працюють далі.
-4. Стан пулу: `/status` від адміна (рядок «Проксі: N активних з M»).
-5. Швидкість: `CHECK_INTERVAL=0.1` у `.env` і інтервал тарифу від 0.1 с в адмін-панелі.
+1. Copy `proxies.example.txt` to `proxies.txt` in `/opt/vinted-bot`, next to `docker-compose.yml`. One proxy per line: `http://login:password@host:port`, `login:password@host:port`, `host:port:login:password` or `host:port` (if the proxy authorizes by the server IP).
+2. `docker-compose.yml` mounts it into the container. The file never goes into the image, and passwords are never printed to the log.
+3. If the file has proxies, **all** requests to Vinted go through them only (in turn). An IP that got a 429/403 is disabled for a while, the others keep working.
+4. Pool state: `/status` from the admin (the line "Proxies: N active of M").
+5. Check a list of proxies before using it (the bot keeps running; the working proxies are saved to `proxies.ok.txt`):
+```
+cd /opt/vinted-bot
+docker compose run --rm --no-deps --user root -v /opt/vinted-bot:/out -v /opt/vinted-bot/proxies.txt:/proxies.txt:ro bot python /app/probe_proxy.py /proxies.txt
+```
+If proxies answer `HTTP 403`, Cloudflare blocks their address ranges: ask the provider for addresses from other ranges ("residential" or "mobile").
+6. Speed: `CHECK_INTERVAL=0.1` in `.env` and a plan interval from 0.1 s in the admin panel.
+
+## Interface language
+
+The bot speaks English and Ukrainian. New users get the language of their Telegram client (Ukrainian if it is Ukrainian, otherwise English). A user can change it in "⚙️ Settings → 🌐 Language" or with `/lang`; the choice is stored per user. All texts live in one file, `app/i18n.py`: to add another language, add its code to `LANGS` and one more translation to every entry.

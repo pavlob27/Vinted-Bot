@@ -1,17 +1,17 @@
-"""Тест затримки прямо з бота (/lagtest <ссилка>).
+"""Latency test straight from the bot (/lagtest <link>). Admin-only diagnostic, English only.
 
-Порівнює способи отримати список за однакових умов (той самий проксі, одночасно):
-  A звичайний швидкий API (як зараз у боті)
-  B API з параметром time=зараз (так робить сайт)
-  C API із заголовками «не кешувати»
-  D сторінка сайту
-  E свіжа сесія (нові cookie замість тих, що живуть у боті годинами)
-  F напряму з IP сервера (без проксі), G і H — два інші проксі
-  I, J звичайний API, але з іншим ключем запиту (обхід кешу гостьових відповідей)
-  K як залогінений акаунт (лише якщо в .env є VINTED_TEST_TOKEN)
-Для кожного нового оголошення рахує, на скільки секунд джерело відстало від найшвидшого.
-Ще відкриває сторінки кількох нових оголошень і шукає там час публікації, щоб порахувати,
-скільки було оголошенню, коли ми його знайшли."""
+Compares ways to get the list under identical conditions (the same proxy, at the same time):
+  A  the normal fast API (as the bot uses it now)
+  B  API with the parameter time=now (what the website does)
+  C  API with "do not cache" headers
+  D  the website page
+  E  a fresh session (new cookies instead of the ones the bot keeps for hours)
+  F  directly from the server IP (no proxy), G and H: two other proxies
+  I, J  the normal API but with a different request key (bypassing the guest response cache)
+  K  as a logged-in account (only if .env has VINTED_TEST_TOKEN)
+For every new listing it counts how many seconds each source lagged behind the fastest one.
+It also opens the pages of a few new listings and looks for the publication time there, to count
+how old a listing already was when we found it."""
 import asyncio
 import os
 import random
@@ -27,7 +27,7 @@ from client import HEADERS, build_url, locale_for, parse_catalog_html, to_api_pa
 TS_RE = re.compile(r'"([A-Za-z_]*(?:ts|time|timestamp|_at|date)[A-Za-z_]*)"\s*:\s*(\d{10})\b')
 LABEL_RE = re.compile(r"(teraz|\d+\s*(?:sekund\w*|minut\w*|godzin\w*)\s+temu)", re.I)
 
-AGE_ITEMS = 6  # скільки сторінок оголошень відкриваємо для перевірки віку
+AGE_ITEMS = 6  # how many listing pages to open to check the age
 
 
 def _scan(text: str) -> tuple[list[tuple[str, int]], list[str]]:
@@ -38,7 +38,7 @@ def _scan(text: str) -> tuple[list[tuple[str, int]], list[str]]:
 
 
 def old_api_params(target: str) -> list[tuple[str, str]]:
-    """Параметри для старого ендпоінта /api/v2/catalog/items зі ссилки каталогу (там інші назви: catalog_ids...)."""
+    """Parameters of the old endpoint /api/v2/catalog/items built from a catalog link (it uses other names: catalog_ids...)."""
     parsed = urlparse(target)
     grouped: dict[str, list[str]] = {}
     for k, v in parse_qsl(parsed.query, keep_blank_values=True):
@@ -57,11 +57,11 @@ def old_api_params(target: str) -> list[tuple[str, str]]:
 def build_report(seen: dict[str, dict[int, float]], baseline: set[int], errors: dict[str, int],
                  ages: dict[str, list[float]], labels: list[str], duration: float,
                  t_start: float | None = None) -> str:
-    # рахуємо оголошення, які бачить звичайний API (A): інші способи можуть мати трохи інший набір фільтрів
+    # count the listings seen by the normal API (A): other variants may have a slightly different set of filters
     ids = sorted(set(seen[next(iter(seen))]) - baseline)
-    lines = [f"🧪 <b>Тест затримки</b> ({duration:.0f} с). Нових оголошень: {len(ids)}"]
+    lines = [f"🧪 <b>Latency test</b> ({duration:.0f} s). New listings: {len(ids)}"]
     if len(ids) < 4:
-        lines.append("Замало нових оголошень для висновків. Запусти ще раз із жвавішим пошуком.")
+        lines.append("Too few new listings to draw conclusions. Run it again with a busier search.")
         return "\n".join(lines)
 
     late: dict[str, list[float]] = {n: [] for n in seen}
@@ -72,13 +72,13 @@ def build_report(seen: dict[str, dict[int, float]], baseline: set[int], errors: 
             late[n].append(t - first)
 
     lines.append("")
-    lines.append("Відставання від найшвидшого джерела (сер. / макс, с) і скільки бачило:")
+    lines.append("Lag behind the fastest source (avg / max, s) and how many it saw:")
     for n in seen:
         v = late[n]
         if v:
-            lines.append(f"• {n}: {statistics.mean(v):.1f} / {max(v):.1f} · {len(v)} з {len(ids)}")
+            lines.append(f"• {n}: {statistics.mean(v):.1f} / {max(v):.1f} · {len(v)} of {len(ids)}")
         else:
-            lines.append(f"• {n}: нічого не побачило" + (f" (помилок: {errors.get(n, 0)})" if errors.get(n) else ""))
+            lines.append(f"• {n}: saw nothing" + (f" (errors: {errors.get(n, 0)})" if errors.get(n) else ""))
 
     means = {n: statistics.mean(v) for n, v in late.items() if v}
     best = min(means, key=means.get) if means else None
@@ -86,41 +86,41 @@ def build_report(seen: dict[str, dict[int, float]], baseline: set[int], errors: 
     lines.append("")
     if best and best != next(iter(seen)) and base - means[best] > 1.5:
         if best.startswith("E"):
-            extra = " Значить, довга сесія віддає застарілий каталог: треба частіше оновлювати сесії."
+            extra = " So a long session returns a stale catalog: sessions should be refreshed more often."
         elif best.startswith("F"):
-            extra = " Значить, проксі відстають від звичайного IP: різниця в регіоні/кеші, перейдемо на прямий доступ."
+            extra = " So proxies lag behind a normal IP: a regional/cache difference, switch to direct access."
         elif best[0] in "GH":
-            extra = " Значить, різні проксі бачать по-різному: залишимо швидші, повільні відключимо."
+            extra = " So different proxies see different data: keep the faster ones, disable the slow ones."
         elif best.startswith("Q"):
-            extra = " Значить, унікальний price_to обходить кеш Vinted: переведемо бота на нього."
+            extra = " So a unique price_to bypasses the Vinted cache: switch the bot to it."
         elif best[0] in "MNOP":
-            extra = " Значить, набір заголовків змінює знімок: надсилатимемо запити в такому вигляді (і з обома варіантами одразу)."
+            extra = " So the header set changes the snapshot: send requests in that form (and with both variants at once)."
         elif best.startswith("L"):
-            extra = " Значить, старий ендпоінт оновлюється швидше: перейдемо на нього (і матимемо час публікації)."
+            extra = " So the old endpoint is refreshed faster: switch to it (and get the publication time)."
         elif best[0] in "IJ":
-            extra = " Значить, гостьові відповіді кешуються, а зміна запиту кеш обходить: додамо це в бота."
+            extra = " So guest responses are cached and changing the request bypasses the cache: add it to the bot."
         elif best.startswith("K"):
-            extra = " Значить, залогінений користувач бачить раніше за гостя: причина в гостьовому кеші."
+            extra = " So a logged-in user sees listings earlier than a guest: the cause is the guest cache."
         else:
-            extra = " Перейдемо на цей спосіб."
-        lines.append(f"➡️ «{best}» помітно швидший за звичайний API (на {base - means[best]:.0f} с у середньому)."
+            extra = " Switch to this variant."
+        lines.append(f"➡️ \"{best}\" is clearly faster than the normal API (by {base - means[best]:.0f} s on average)."
                      + extra)
     else:
-        lines.append("➡️ Усі способи бачать нові оголошення приблизно одночасно: кеш/параметри не причина.")
+        lines.append("➡️ All variants see new listings at about the same time: the cache/parameters are not the cause.")
 
-    if t_start:  # коли з'являлись «пачки» нових оголошень у кожному джерелі (UTC): видно фазу оновлення
+    if t_start:  # when "bursts" of new listings appeared in each source (UTC): shows the refresh phase
         lines.append("")
-        lines.append("⏱ Пачки нових оголошень (UTC, час×скільки):")
+        lines.append("⏱ Bursts of new listings (UTC, time×count):")
         for n, s in seen.items():
             buckets: dict[float, int] = {}
             for t in s.values():
-                if t > 1.5:  # перший цикл — це стартовий список, не новинки
+                if t > 1.5:  # the first cycle is the starting list, not new listings
                     b = round(t / 2) * 2
                     buckets[b] = buckets.get(b, 0) + 1
             big = [f"{time.strftime('%H:%M:%S', time.gmtime(t_start + b))}×{c}"
                    for b, c in sorted(buckets.items()) if c >= 3]
-            if len(big) > 6:  # безперервний потік: не перелічуємо всі моменти
-                shown = ", ".join(big[:3]) + f" … усього {len(big)} (безперервний потік)"
+            if len(big) > 6:  # a continuous stream: do not list every moment
+                shown = ", ".join(big[:3]) + f" … {len(big)} in total (continuous stream)"
             else:
                 shown = ", ".join(big) if big else "—"
             lines.append(f"• {n.split()[0]}: " + shown)
@@ -128,26 +128,26 @@ def build_report(seen: dict[str, dict[int, float]], baseline: set[int], errors: 
     all_ages = [a for v in ages.values() for a in v]
     lines.append("")
     if all_ages:
-        lines.append("🕒 Вік нових оголошень на момент, коли ми їх знайшли (за часом зі сторінки оголошення):")
+        lines.append("🕒 Age of new listings at the moment we found them (by the time from the listing page):")
         for k, v in ages.items():
-            lines.append(f"• {k}: медіана {statistics.median(v):.0f} с, макс {max(v):.0f} с")
+            lines.append(f"• {k}: median {statistics.median(v):.0f} s, max {max(v):.0f} s")
         if labels:
-            lines.append("Підписи на сторінках: " + ", ".join(labels[:6]))
+            lines.append("Labels on the pages: " + ", ".join(labels[:6]))
     else:
-        lines.append("🕒 Час публікації на сторінках оголошень не знайшов.")
+        lines.append("🕒 No publication time found on the listing pages.")
     return "\n".join(lines)
 
 
 async def run(client, domain: str, target: str, duration: float = 270.0, poll: float = 2.0) -> str:
     pairs = to_api_params(target)
     if pairs is None:
-        return "У ссилці є фільтр, якого швидкий API не знає (колір/матеріал?). Візьми ссилку без нього."
+        return "The link has a filter the fast API does not know (colour/material?). Use a link without it."
 
     slot = client._slots[0]
     cl = slot.client(domain)
     await client._ensure_cookies(domain, slot)
-    # додаткові «виходи»: свіжа сесія тим самим проксі, прямий запит з IP сервера, ще два інші проксі.
-    # Якщо хтось із них бачить новинки раніше, значить різниця в регіоні/IP, а не в способі запиту.
+    # extra "ways out": a fresh session through the same proxy, a direct request from the server IP, two other proxies.
+    # If one of them sees new listings earlier, the difference is in the region/IP, not in the way of requesting.
     def mk(proxy):
         kw = {"proxy": proxy} if proxy else {}
         return httpx.AsyncClient(http2=True, headers=HEADERS, follow_redirects=True, timeout=20, **kw)
@@ -158,15 +158,15 @@ async def run(client, domain: str, target: str, duration: float = 270.0, poll: f
         fresh = mk(slot.proxy)
         own.append(fresh)
         await fresh.get(f"https://www.{domain}/")
-        extras["E свіжа сесія"] = fresh
-        if slot.proxy:  # якщо проксі не використовуються, «пряме» і так вже варіант A
+        extras["E fresh session"] = fresh
+        if slot.proxy:  # if no proxies are used, "direct" is already variant A
             direct = mk(None)
             own.append(direct)
             await direct.get(f"https://www.{domain}/")
-            extras["F напряму (IP сервера)"] = direct
+            extras["F direct (server IP)"] = direct
             for n, other in zip("GH", client._slots[1:3]):
                 await client._ensure_cookies(domain, other)
-                extras[f"{n} інший проксі ({other.name})"] = other.client(domain)
+                extras[f"{n} another proxy ({other.name})"] = other.client(domain)
         return await _run_variants(client, slot, cl, extras, domain, target, pairs, duration, poll)
     finally:
         for c in own:
@@ -195,10 +195,10 @@ async def _run_variants(client, slot, cl, extras, domain, target, pairs, duratio
 
     async def api(extra_params=(), extra_headers=None, c=None, drop=()) -> list[int]:
         c = c or cl
-        over = {k for k, _ in extra_params}  # параметр, заданий вручну, заміняє той, що в base
+        over = {k for k, _ in extra_params}  # a manually given parameter replaces the one in base
         params = [p for p in base if p[0] not in over] + list(extra_params)
         hh = headers(c, extra_headers)
-        for name in drop:  # заголовки, яких браузерний запит не надсилає
+        for name in drop:  # headers that a browser request does not send
             hh.pop(name, None)
         r = await c.get(api_url, params=params, headers=hh)
         r.raise_for_status()
@@ -209,7 +209,7 @@ async def _run_variants(client, slot, cl, extras, domain, target, pairs, duratio
         r.raise_for_status()
         return [int(i["id"]) for i in (parse_catalog_html(r.text, domain) or [])]
 
-    old_ts: dict[int, float] = {}  # id -> час фото зі старого API (з нього сайт рахує «teraz»)
+    old_ts: dict[int, float] = {}  # id -> photo time from the old API (the site computes "teraz" from it)
 
     async def old_api() -> list[int]:
         r = await cl.get(f"https://www.{domain}/api/v2/catalog/items", params=old_api_params(target),
@@ -229,29 +229,29 @@ async def _run_variants(client, slot, cl, extras, domain, target, pairs, duratio
         return ids
 
     variants = {
-        "A звичайний API": lambda: api(),
-        "L старий API (з часом фото)": old_api,
-        "B API + time=зараз": lambda: api([("time", str(int(time.time())))]),
-        "C API без кешу": lambda: api(extra_headers={"Cache-Control": "no-cache", "Pragma": "no-cache"}),
-        "D сторінка сайту": html,
+        "A normal API": lambda: api(),
+        "L old API (with photo time)": old_api,
+        "B API + time=now": lambda: api([("time", str(int(time.time())))]),
+        "C API without cache": lambda: api(extra_headers={"Cache-Control": "no-cache", "Pragma": "no-cache"}),
+        "D website page": html,
     }
     for name, c in extras.items():
         variants[name] = (lambda c=c: api(c=c))
-    # спроби обійти кеш гостьових відповідей: кожного разу інший ключ запиту
-    variants["I API + випадковий параметр"] = lambda: api([("_", f"{random.randrange(10**9)}")])
-    variants["J API + інший per_page"] = lambda: api([("per_page", str(random.randint(90, 95)))])
-    # браузерний запит до API не надсилає Authorization/x-anon-id/Platform/Locale (лише cookie) і отримує
-    # «свіжіший» знімок: перевіряємо, який саме заголовок змінює відповідь
-    variants["M лише cookie (як браузер)"] = lambda: api(
+    # attempts to bypass the guest response cache: a different request key every time
+    variants["I API + random parameter"] = lambda: api([("_", f"{random.randrange(10**9)}")])
+    variants["J API + other per_page"] = lambda: api([("per_page", str(random.randint(90, 95)))])
+    # a browser request to the API does not send Authorization/x-anon-id/Platform/Locale (cookie only) and gets
+    # a "fresher" snapshot: check which header changes the response
+    variants["M cookie only (like a browser)"] = lambda: api(
         drop=("Authorization", "x-anon-id", "Platform", "Locale"))
-    # кеш Vinted залежить від price_to: щоразу інше значення = промах повз кеш = свіжі дані без пачок раз на 2 хв
-    variants["Q унікальний price_to"] = lambda: api([("price_to", str(random.randrange(1_000_000, 900_000_000)))])
-    variants["N без Authorization"] = lambda: api(drop=("Authorization",))
-    variants["O без x-anon-id"] = lambda: api(drop=("x-anon-id",))
-    variants["P без Platform і Locale"] = lambda: api(drop=("Platform", "Locale"))
+    # the Vinted cache depends on price_to: a different value every time = a cache miss = fresh data, no 2-minute bursts
+    variants["Q unique price_to"] = lambda: api([("price_to", str(random.randrange(1_000_000, 900_000_000)))])
+    variants["N no Authorization"] = lambda: api(drop=("Authorization",))
+    variants["O no x-anon-id"] = lambda: api(drop=("x-anon-id",))
+    variants["P no Platform and Locale"] = lambda: api(drop=("Platform", "Locale"))
     token = os.getenv("VINTED_TEST_TOKEN", "").strip()
-    if token:  # токен акаунта (тимчасовий): чи бачить залогінений користувач раніше за гостя
-        variants["K залогінений акаунт"] = lambda: api(extra_headers={"Authorization": f"Bearer {token}"})
+    if token:  # an account token (temporary): does a logged-in user see listings earlier than a guest
+        variants["K logged-in account"] = lambda: api(extra_headers={"Authorization": f"Bearer {token}"})
     seen: dict[str, dict[int, float]] = {n: {} for n in variants}
     errors: dict[str, int] = {n: 0 for n in variants}
     baseline: set[int] = set()
@@ -275,13 +275,13 @@ async def _run_variants(client, slot, cl, extras, domain, target, pairs, duratio
     rnd = 0
     while time.time() - t0 < duration:
         t_round = time.time()
-        names = [n for n in variants if n != "D сторінка сайту" or rnd % 2 == 0]
+        names = [n for n in variants if n != "D website page" or rnd % 2 == 0]
         await asyncio.gather(*(one(n, first, t0) for n in names))
         first = False
         rnd += 1
         await asyncio.sleep(max(0.0, poll - (time.time() - t_round)))
 
-    # вік оголошень за сторінками
+    # listing age from the pages
     ages: dict[str, list[float]] = {}
     labels: list[str] = []
     new_ids = [i for i in sorted(first_abs, key=first_abs.get) if i not in baseline][:AGE_ITEMS]
@@ -297,5 +297,5 @@ async def _run_variants(client, slot, cl, extras, domain, target, pairs, duratio
     ages = {k: v for k, v in ages.items() if len(v) >= max(2, len(new_ids) // 2) and statistics.median(v) > -30}
     real = [first_abs[i] - old_ts[i] for i in first_abs if i not in baseline and i in old_ts]
     if len(real) >= 3:
-        ages["час фото зі старого API"] = real
+        ages["photo time from the old API"] = real
     return build_report(seen, baseline, errors, ages, sorted(set(labels)), duration, t_start=t0)

@@ -1,4 +1,4 @@
-# Секрети і приватні дані — НІКОЛИ не в GitHub
+# Secrets and private data: NEVER in GitHub
 .env
 proxies.txt
 proxies.*.txt
@@ -7,7 +7,7 @@ proxies.*.txt
 *.sqlite*
 backups/
 
-# Службове
+# Misc
 __pycache__/
 *.pyc
 venv/
